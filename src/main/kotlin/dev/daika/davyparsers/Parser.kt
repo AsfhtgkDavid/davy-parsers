@@ -36,12 +36,25 @@ interface Parser {
          *  @param client The OkHttpClient to use for network requests.
          *  @return A list of all available parsers.
          */
-        fun getAllParsers(client: OkHttpClient): List<Parser> {
-            return listOf(
-                KodikParser(client),
-                AllohaParser(client),
+        @Deprecated(
+            message = "Use getAllParsers(client, scriptProvider) to support dynamically updated JS extractors.",
+            replaceWith = ReplaceWith(
+                "Parser.getAllParsers(client, ScriptProvider.BundledOnly)",
+                "dev.daika.davyparsers.ScriptProvider"
             )
-        }
+        )
+        fun getAllParsers(client: OkHttpClient): List<Parser> = getAllParsers(client, ScriptProvider.BundledOnly)
+
+        /** Returns a list of all available parsers with a custom script provider.
+         *  @param client The OkHttpClient to use for network requests.
+         *  @param scriptProvider The ScriptProvider to use for fetching parser scripts.
+         *  @return A list of all available parsers.
+         */
+        fun getAllParsers(client: OkHttpClient, scriptProvider: ScriptProvider): List<Parser> = listOf(
+            JsParser("kodik", { url -> url.contains("kodik") }, client, scriptProvider),
+            JsParser("alloha", { url -> url.contains("alloha") }, client, scriptProvider),
+        )
+
 
         /** Returns the first parser that can handle the given iframe URL.
          *  @param iframeUrl The URL of the iframe to parse.

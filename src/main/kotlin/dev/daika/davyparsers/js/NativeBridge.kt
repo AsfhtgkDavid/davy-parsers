@@ -1,0 +1,211 @@
+package dev.daika.davyparsers.js
+
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.asyncFunction
+import com.dokar.quickjs.binding.function
+import dev.daika.davyparsers.InMemoryCookieJar
+import dev.daika.davyparsers.await
+import kotlinx.coroutines.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+internal class NativeBridge(
+    baseClient: OkHttpClient,
+    private val scope: CoroutineScope,
+    private val onHeadersChanged: (Map<String, String>) -> Unit
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val httpClient = baseClient.newBuilder()
+        .cookieJar(InMemoryCookieJar())
+        .build()
+
+    private val wsClient = httpClient.newBuilder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private val sockets = ConcurrentHashMap<Int, WebSocket>()
+    private val timers = ConcurrentHashMap<Int, Job>()
+    private var nextId = 1
+
+    fun install(qjs: QuickJs) {
+        qjs.asyncFunction("__nativeHttp") { args ->
+            val reqJson = args[0] as String
+            val reqDto = json.decodeFromString<JsHttpRequest>(reqJson)
+
+            val builder = Request.Builder().url(reqDto.url)
+            reqDto.headers.forEach { (k, v) -> builder.header(k, v) }
+
+            val method = reqDto.method.uppercase()
+            val body = when {
+                method == "GET" || method == "HEAD" -> null
+                reqDto.form != null -> FormBody.Builder().apply {
+                    reqDto.form.forEach { (k, v) -> add(k, v) }
+                }.build()
+
+                reqDto.body != null -> {
+                    val contentType = reqDto.headers["Content-Type"] ?: "text/plain; charset=utf-8"
+                    reqDto.body.toRequestBody(contentType.toMediaType())
+                }
+
+                else -> ByteArray(0).toRequestBody(null)
+            }
+
+            builder.method(method, body)
+
+            httpClient.newCall(builder.build()).await().use { response ->
+                val respHeaders = response.headers.toMultimap()
+                    .mapValues { (_, values) -> values.joinToString(", ") }
+                val respDto = JsHttpResponse(
+                    status = response.code,
+                    url = response.request.url.toString(),
+                    headers = respHeaders,
+                    body = response.body.string()
+                )
+                json.encodeToString(respDto)
+            }
+        }
+
+        qjs.function("__nativeWsOpen") { args ->
+            val url = args[0] as String
+            val headersMap = json.decodeFromString<Map<String, String>>(args[1] as String)
+            val wsId = nextId++
+
+            val reqBuilder = Request.Builder().url(url)
+            headersMap.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+            val ws = wsClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    dispatchToJs(qjs, "globalThis.__onWsOpen?.($wsId)")
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val escaped = json.encodeToString(text)
+                    dispatchToJs(qjs, "globalThis.__onWsMessage?.($wsId, $escaped)")
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    sockets.remove(wsId)
+                    val escaped = json.encodeToString(reason)
+                    dispatchToJs(qjs, "globalThis.__onWsClose?.($wsId, $code, $escaped)")
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    sockets.remove(wsId)
+                    val escaped = json.encodeToString(t.message ?: "WebSocket failure")
+                    dispatchToJs(qjs, "globalThis.__onWsError?.($wsId, $escaped)")
+                }
+            })
+
+            sockets[wsId] = ws
+            wsId
+        }
+
+        qjs.function("__nativeWsSend") { args ->
+            val wsId = (args[0] as Number).toInt()
+            val payload = args[1] as String
+            sockets[wsId]?.send(payload) ?: false
+        }
+
+        qjs.function("__nativeWsClose") { args ->
+            val wsId = (args[0] as Number).toInt()
+            val code = (args.getOrNull(1) as? Number)?.toInt() ?: 1000
+            sockets.remove(wsId)?.close(code, null)
+        }
+
+        qjs.function("__nativeSetInterval") { args ->
+            val callbackId = (args[0] as Number).toInt()
+            val delayMs = (args[1] as Number).toLong().coerceAtLeast(50L)
+            val timerId = nextId++
+            timers[timerId] = scope.launch {
+                while (isActive) {
+                    delay(delayMs)
+                    qjs.evaluate<Any?>("globalThis.__fireTimer?.($callbackId)")
+                }
+            }
+            timerId
+        }
+
+        qjs.function("__nativeClearInterval") { args ->
+            val timerId = (args[0] as Number).toInt()
+            timers.remove(timerId)?.cancel()
+        }
+
+        qjs.function("__nativeEmitHeaders") { args ->
+            val headersJson = args[0] as String
+            val map = json.decodeFromString<Map<String, String>>(headersJson)
+            onHeadersChanged(map)
+        }
+
+        qjs.function("__nativeBase64Encode") { args ->
+            Base64.getEncoder().encodeToString((args[0] as String).toByteArray(Charsets.UTF_8))
+        }
+
+        qjs.function("__nativeBase64Decode") { args ->
+            String(Base64.getDecoder().decode(args[0] as String), Charsets.UTF_8)
+        }
+
+        qjs.function("__nativeHash") { args ->
+            val algo = args[0] as String // "SHA-256", "MD5", "SHA-1"
+            val input = args[1] as String
+            MessageDigest.getInstance(algo)
+                .digest(input.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
+
+        qjs.function("__nativeHmacSha256") { args ->
+            val key = (args[0] as String).toByteArray(Charsets.UTF_8)
+            val data = (args[1] as String).toByteArray(Charsets.UTF_8)
+            val mac = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(key, "HmacSHA256"))
+            }
+            mac.doFinal(data).joinToString("") { "%02x".format(it) }
+        }
+
+        qjs.function("__nativeRandomHex") { args ->
+            val bytesCount = (args[0] as Number).toInt()
+            val bytes = ByteArray(bytesCount)
+            SecureRandom().nextBytes(bytes)
+            bytes.joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun dispatchToJs(qjs: QuickJs, code: String) {
+        scope.launch {
+            runCatching { qjs.evaluate<Any?>(code) }
+        }
+    }
+
+    fun dispose() {
+        timers.values.forEach { it.cancel() }
+        timers.clear()
+        sockets.values.forEach { it.close(1000, null) }
+        sockets.clear()
+    }
+}
+
+@Serializable
+private data class JsHttpRequest(
+    val url: String,
+    val method: String = "GET",
+    val headers: Map<String, String> = emptyMap(),
+    val form: Map<String, String>? = null,
+    val body: String? = null
+)
+
+@Serializable
+private data class JsHttpResponse(
+    val status: Int,
+    val url: String,
+    val headers: Map<String, String>,
+    val body: String
+)
