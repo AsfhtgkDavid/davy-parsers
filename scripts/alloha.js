@@ -1,10 +1,31 @@
-const USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0";
+const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ACCEPT_LANG = "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7";
 const ORIGIN = "https://alloha.yani.tv";
 const FINGERPRINT_HASH = "d2c8a63ca1d2ac9885ddce7c8478f780d67a6bd9268d39342c35a19b6641260b";
 
+if (typeof setTimeout === "undefined") {
+    globalThis.setTimeout = (fn, ms) => {
+        let handle = null;
+        handle = setInterval(() => {
+            clearInterval(handle);
+            fn();
+        }, ms);
+        return handle;
+    };
+    globalThis.clearTimeout = (handle) => {
+        clearInterval(handle);
+    };
+}
+
 let activeWs = null;
 let heartbeatTimer = null;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let wsParams = null;
+let lastConfigUpdateTime = 0;
+let currentTtlMs = 120000;
+let isClosing = false;
+
 let state = {
     timeSec: 0,
     playing: true,
@@ -47,8 +68,57 @@ globalThis.parser = {
         if (!fileListMatch) throw new Error("Missing fileList");
 
         const cleanJson = fileListMatch[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-        const activeId = JSON.parse(cleanJson).active.id;
-        const token = extractToken(iframeUrl);
+        const parsedFileList = JSON.parse(cleanJson);
+        const activeId = parsedFileList.active.id;
+
+        const extractFromBlock = (blockName, key) => {
+            const blockMatch = iframeRes.body.match(new RegExp(`const\\s+${blockName}\\s*=\\s*\\{([\\s\\S]*?)\\};`));
+            if (!blockMatch) return null;
+            const fieldMatch = blockMatch[1].match(new RegExp(`\\b${key}\\s*:\\s*['"]([^'"]*)['"]`));
+            return fieldMatch ? fieldMatch[1] : null;
+        };
+
+        const token = extractFromBlock("userParam", "token") || extractToken(iframeUrl);
+        const refToken = extractFromBlock("userParam", "refToken") || buildRef(referer);
+        const lid = extractFromBlock("userParam", "loadId") || bridge.randomHex(8);
+        const domain = extractFromBlock("userParam", "domain") || encodeURIComponent(referer.endsWith("/") ? referer : `${referer}/`);
+
+        const tokenMovie = extractFromBlock("movie", "id") || extractQueryParam(iframeUrl, "token_movie") || "";
+        const movieTypeRaw = extractFromBlock("movie", "type") || "movie";
+        const statType = movieTypeRaw.charAt(0) || "m";
+
+        try {
+            await bridge.http({
+                url: `${ORIGIN}/stat`,
+                method: "POST",
+                headers: {
+                    "User-Agent": USER_AGENT,
+                    "Accept": "*/*",
+                    "Accept-Language": ACCEPT_LANG,
+                    "Referer": iframeUrl,
+                    "Origin": ORIGIN,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Sec-GPC": "1",
+                    "Sec-Fetch-Dest": "empty",
+                    "Sec-Fetch-Mode": "cors",
+                    "Sec-Fetch-Site": "same-origin",
+                    "DNT": "1",
+                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+                },
+                form: {
+                    id: String(activeId),
+                    token_movie: tokenMovie,
+                    token,
+                    domain,
+                    type: statType,
+                    ab: "false",
+                    load: "links",
+                    lid,
+                    ms: String(1100 + Math.floor(Math.random() * 900))
+                }
+            });
+        } catch (_) {
+        }
 
         const borth = `${FINGERPRINT_HASH}|${decodeBorthSeed(seedMatch[1])}`;
 
@@ -74,8 +144,8 @@ globalThis.parser = {
                 token,
                 av1: "false",
                 autoplay: "0",
-                _ref: buildRef(referer),
-                lid: bridge.randomHex(8),
+                _ref: refToken,
+                lid,
                 audio: "",
                 subtitle: ""
             }
@@ -111,6 +181,7 @@ globalThis.parser = {
         }
 
         const headers = {
+            "Accept": "*/*",
             "Origin": ORIGIN,
             "Referer": `${ORIGIN}/`,
             "User-Agent": USER_AGENT,
@@ -169,27 +240,145 @@ globalThis.parser = {
     },
 
     closeSession() {
+        isClosing = true;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         heartbeatTimer = null;
-        if (activeWs) activeWs.close(1000);
-        activeWs = null;
+        if (activeWs) {
+            try {
+                activeWs.close(1000);
+            } catch (_) {
+            }
+            activeWs = null;
+        }
+        wsParams = null;
     }
 };
 
 function sendWs(type) {
     if (!activeWs) return;
-    activeWs.send({
-        type,
-        current_time: state.timeSec,
-        resolution: state.resolution,
-        track_id: state.audioId,
-        speed: 1,
-        subtitle: state.subtitleId,
-        ts: Date.now()
+    try {
+        activeWs.send({
+            type,
+            current_time: state.timeSec,
+            resolution: state.resolution,
+            track_id: state.audioId,
+            speed: 1,
+            subtitle: state.subtitleId,
+            ts: Date.now()
+        });
+    } catch (_) {
+    }
+}
+
+function startHeartbeat() {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+        if (!activeWs || isClosing) return;
+
+        if (lastConfigUpdateTime > 0 && Date.now() - lastConfigUpdateTime > currentTtlMs + 15000) {
+            lastConfigUpdateTime = Date.now();
+            try {
+                activeWs.close(4000);
+            } catch (_) {
+            }
+            return;
+        }
+
+        if (state.playing) {
+            state.timeSec += 30;
+            sendWs("playing");
+        }
+    }, 30000);
+}
+
+function scheduleReconnect() {
+    if (isClosing || !wsParams) return;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+    activeWs = null;
+
+    if (reconnectAttempts >= 30) return;
+    const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 15000);
+    reconnectAttempts++;
+
+    reconnectTimer = setTimeout(() => {
+        if (!isClosing && wsParams) {
+            connectWs();
+        }
+    }, delay);
+}
+
+function connectWs(onInitialHash) {
+    if (isClosing || !wsParams) return;
+    if (activeWs) {
+        try {
+            activeWs.close(1000);
+        } catch (_) {
+        }
+        activeWs = null;
+    }
+
+    const wsUrl = `${wsParams.pnr}?sid=${encodeURIComponent(wsParams.pnk)}&v=2.1&t=${Date.now()}`;
+    activeWs = bridge.wsOpen(wsUrl, {
+        "User-Agent": USER_AGENT,
+        "Origin": ORIGIN,
+        "Accept-Language": ACCEPT_LANG
     });
+
+    activeWs.onopen = () => {
+        reconnectAttempts = 0;
+        sendWs("playback_start");
+        if (state.playing) {
+            sendWs("resumed");
+        }
+        startHeartbeat();
+    };
+
+    activeWs.onmessage = (ev) => {
+        try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "config_update" && msg.edge_hash) {
+                lastConfigUpdateTime = Date.now();
+                if (msg.ttl > 0) {
+                    currentTtlMs = msg.ttl * 1000;
+                }
+                bridge.emitHeaders({"Accepts-Controls": msg.edge_hash});
+                if (onInitialHash) {
+                    onInitialHash(msg.edge_hash);
+                    onInitialHash = null;
+                }
+            }
+        } catch (_) {
+        }
+    };
+
+    activeWs.onerror = () => {
+        if (onInitialHash) {
+            onInitialHash(null);
+            onInitialHash = null;
+        }
+        scheduleReconnect();
+    };
+
+    activeWs.onclose = (ev) => {
+        if (onInitialHash) {
+            onInitialHash(null);
+            onInitialHash = null;
+        }
+        if (isClosing || (ev && ev.code === 1000)) return;
+        scheduleReconnect();
+    };
 }
 
 function startWsSession(pnr, pnk) {
+    isClosing = false;
+    wsParams = {pnr, pnk};
+    reconnectAttempts = 0;
+    lastConfigUpdateTime = 0;
+
     return new Promise((resolve) => {
         let settled = false;
         const finish = (hash) => {
@@ -199,36 +388,11 @@ function startWsSession(pnr, pnk) {
             }
         };
 
-        const wsUrl = `${pnr}?sid=${encodeURIComponent(pnk)}&v=2.1&t=${Date.now()}`;
-        activeWs = bridge.wsOpen(wsUrl, {
-            "User-Agent": USER_AGENT,
-            "Origin": ORIGIN,
-            "Accept-Language": ACCEPT_LANG
+        const timer = setTimeout(() => finish(null), 2000);
+        connectWs((hash) => {
+            clearTimeout(timer);
+            finish(hash);
         });
-
-        activeWs.onopen = () => {
-            sendWs("playback_start");
-            heartbeatTimer = setInterval(() => {
-                if (state.playing) {
-                    state.timeSec += 15;
-                    sendWs("playing");
-                }
-            }, 15000);
-        };
-
-        activeWs.onmessage = (ev) => {
-            try {
-                const msg = JSON.parse(ev.data);
-                if (msg.type === "config_update" && msg.edge_hash) {
-                    bridge.emitHeaders({"Accepts-Controls": msg.edge_hash});
-                    finish(msg.edge_hash);
-                }
-            } catch (_) {
-            }
-        };
-
-        activeWs.onerror = () => finish(null);
-        activeWs.onclose = () => finish(null);
     });
 }
 

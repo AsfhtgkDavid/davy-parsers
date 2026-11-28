@@ -30,7 +30,6 @@ internal class NativeBridge(
         .build()
 
     private val wsClient = httpClient.newBuilder()
-        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val sockets = ConcurrentHashMap<Int, WebSocket>()
@@ -188,7 +187,7 @@ internal class NativeBridge(
     fun dispose() {
         timers.values.forEach { it.cancel() }
         timers.clear()
-        sockets.values.forEach { it.close(1000, null) }
+        sockets.values.forEach { it.cancel() }
         sockets.clear()
     }
 }

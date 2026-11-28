@@ -51,8 +51,9 @@ class JsParser(
         closeSession()
 
         val scriptCode = scriptProvider.getScript(parserId, forceRefresh)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val runtime = QuickJs.create(jobDispatcher = Dispatchers.IO)
+        val jsDispatcher = Dispatchers.IO.limitedParallelism(1)
+        val scope = CoroutineScope(SupervisorJob() + jsDispatcher)
+        val runtime = QuickJs.create(jobDispatcher = jsDispatcher)
         val nativeBridge = NativeBridge(client, scope, onHeadersChanged)
 
         sessionScope = scope
@@ -133,11 +134,18 @@ class JsParser(
         qjs = null
         bridge = null
 
-        scope?.launch {
-            runCatching { runtime?.evaluate<Any?>("globalThis.parser?.closeSession?.()") }
-            nativeBridge?.dispose()
-            runtime?.close()
-            scope.cancel()
+        nativeBridge?.dispose()
+
+        if (scope != null && runtime != null) {
+            scope.launch {
+                withContext(NonCancellable) {
+                    runCatching { runtime.evaluate<Any?>("globalThis.parser?.closeSession?.()") }
+                    runCatching { runtime.close() }
+                    scope.cancel()
+                }
+            }
+        } else {
+            scope?.cancel()
         }
     }
 
