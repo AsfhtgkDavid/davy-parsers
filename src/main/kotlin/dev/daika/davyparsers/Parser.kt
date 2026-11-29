@@ -55,7 +55,6 @@ interface Parser {
             JsParser("alloha", { url -> url.contains("alloha") }, client, scriptProvider),
         )
 
-
         /** Returns the first parser that can handle the given iframe URL.
          *  @param iframeUrl The URL of the iframe to parse.
          *  @param parsers The list of parsers to check.
@@ -81,4 +80,6 @@ sealed interface ParserEvent {
         val audioId: String,
         val subtitleId: Int
     ) : ParserEvent
+
+    data class DURATION_UPDATE(val currentTime: Long, val duration: Long) : ParserEvent
 }

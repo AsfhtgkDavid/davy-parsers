@@ -115,6 +115,12 @@ class JsParser(
                 audioId = event.audioId,
                 subtitleId = event.subtitleId
             )
+
+            is ParserEvent.DURATION_UPDATE -> JsEventDto(
+                type = "DURATION_UPDATE",
+                currentTime = event.currentTime,
+                duration = event.duration
+            )
         }
 
         val payload = json.encodeToString(dto)
@@ -218,7 +224,8 @@ private data class JsEventDto(
     val currentTime: Long,
     val resolution: String? = null,
     val audioId: String? = null,
-    val subtitleId: Int? = null
+    val subtitleId: Int? = null,
+    val duration: Long? = null
 )
 
 class JsParserException(message: String, cause: Throwable? = null) :

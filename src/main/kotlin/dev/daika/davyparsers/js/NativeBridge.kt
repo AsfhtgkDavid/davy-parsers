@@ -187,7 +187,7 @@ internal class NativeBridge(
     fun dispose() {
         timers.values.forEach { it.cancel() }
         timers.clear()
-        sockets.values.forEach { it.cancel() }
+        sockets.values.forEach { it.close(1000, null) }
         sockets.clear()
     }
 }
