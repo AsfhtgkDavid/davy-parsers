@@ -7,11 +7,10 @@ interface Parser {
     /** Parses the given iframe URL into player data.
      *  @param iframeUrl The URL of the iframe to parse.
      *  @param referer The referer URL to use for the request.
-     *  @param onHeadersChanged A callback that is invoked when the headers change during parsing. Sends only the changed headers.
      *  @return The parsed player data.
      *  @throws ParserException If an error occurs while parsing.
      */
-    suspend fun parse(iframeUrl: String, referer: String, onHeadersChanged: (Map<String, String>) -> Unit): PlayerData
+    suspend fun parse(iframeUrl: String, referer: String): PlayerData
 
     /** Determines if this parser can handle the given iframe URL.
      *  @param iframeUrl The URL of the iframe to check.

@@ -1,4 +1,4 @@
-const USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0";
+const USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 const ACCEPT_LANG = "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7";
 const ORIGIN = "https://alloha.yani.tv";
 const FINGERPRINT_HASH = "d2c8a63ca1d2ac9885ddce7c8478f780d67a6bd9268d39342c35a19b6641260b";
@@ -35,6 +35,8 @@ let lastConfigUpdateTime = 0;
 let currentTtlMs = 120000;
 let isClosing = false;
 let duration = null;
+let gotManifest = false;
+let indexContent = {};
 
 let state = {
     timeSec: 0,
@@ -44,12 +46,136 @@ let state = {
     subtitleId: -1
 };
 
+let optionsHeaders = {
+    "Accept": "*/*",
+    "Access-Control-Request-Method": "GET",
+    "Access-Control-Request-Headers": "accepts-controls,authorizations",
+    "Origin": ORIGIN,
+    "User-Agent": USER_AGENT,
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Dest": "empty",
+    "Referer": "",
+    "Accept-Language": ACCEPT_LANG
+};
+let headers = {
+    "Authorizations": "",
+    "sec-ch-ua-platform": '"Linux"',
+    "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+    "Accepts-Controls": "",
+    "sec-ch-ua-mobile": "?0",
+    "Accept": "*/*",
+    "Origin": ORIGIN,
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Dest": "empty",
+    "Referer": "",
+    "Accept-Language": ACCEPT_LANG
+};
+
 let sessionContext = null;
 let eventQueue = [];
 const SENT_MGPO_MILESTONES = new Set();
 const SENT_EVENT_PERCENTS = new Set();
 const MGPO_MILESTONES = [0, 10, 30, 60, 97];
 const EVENT_PERCENT_MILESTONES = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+bridge.setNetworkInterceptor(async (req) => {
+    if (req.url.includes("/ws/")) {
+        const getHeader = (name) =>
+            req.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+
+        const host = getHeader("host") || "alloha.yani.tv";
+        const ua = getHeader("user-agent") || "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+        const origin = getHeader("origin") || "https://alloha.yani.tv";
+        const wsKey = getHeader("sec-websocket-key");
+        const wsVer = getHeader("sec-websocket-version") || "13";
+        const lang = getHeader("accept-language") || "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7";
+
+        const ordered = [
+            ["Host", host],
+            ["Connection", "Upgrade"],
+            ["Pragma", "no-cache"],
+            ["Cache-Control", "no-cache"],
+            ["User-Agent", ua],
+            ["Upgrade", "websocket"],
+            ["Origin", origin],
+            ["Sec-WebSocket-Version", wsVer],
+            ["Accept-Encoding", "gzip, deflate, br, zstd"],
+            ["Accept-Language", lang],
+        ];
+
+        if (wsKey) {
+            ordered.push(["Sec-WebSocket-Key", wsKey]);
+        }
+        ordered.push(["Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits"]);
+
+        return {headers: ordered};
+    } else if (!req.url.includes("alloha.yani.tv")) {
+        if (req.url.split("/").pop() === "master.m3u8" && !gotManifest) {
+            gotManifest = true;
+            return indexContent;
+        }
+        await bridge.http({
+            url: req.url,
+            method: req.method,
+            headers: req.headers
+        });
+        let headers = [];
+        for (const [k, v] of Object.entries(globalThis.headers)) {
+            headers.push([k, v]);
+        }
+        return {headers};
+    }
+
+    const clIndex = req.headers.findIndex(([k]) => k.toLowerCase() === "content-length");
+    if (clIndex > 0) {
+        const [clHeader] = req.headers.splice(clIndex, 1);
+        req.headers.unshift(clHeader);
+    }
+
+    const encIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "accept-encoding");
+    const langIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "accept-language");
+    if (encIdx >= 0 && langIdx >= 0) {
+        const [langHeader] = req.headers.splice(langIdx, 1);
+        req.headers.splice(langIdx < encIdx ? encIdx : encIdx + 1, 0, langHeader);
+    }
+
+    const priorityIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "priority");
+    if (priorityIdx >= 0) {
+        const [priorityHeader] = req.headers.splice(priorityIdx, 1);
+        req.headers.push(priorityHeader);
+    }
+
+    const connectionIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "connection");
+    if (connectionIdx >= 0) {
+        const [connectionHeader] = req.headers.splice(connectionIdx, 1);
+        req.headers.unshift(connectionHeader);
+    }
+
+    const hostIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "host");
+    if (hostIdx >= 0) {
+        const [hostHeader] = req.headers.splice(hostIdx, 1);
+        req.headers.unshift(hostHeader);
+    }
+
+    if (req.url.includes("stat") || req.url.includes("events")) {
+        const typeIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "content-type");
+        const secChUaIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "sec-ch-ua");
+        if (typeIdx >= 0 && secChUaIdx >= 0) {
+            req.headers.splice(typeIdx, 1);
+            req.headers.splice(typeIdx < secChUaIdx ? secChUaIdx : secChUaIdx + 1, 0, ["content-type", "application/x-www-form-urlencoded; charset=UTF-8"]);
+        }
+    } else if (req.url.includes("bnsi")) {
+        const typeIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "content-type");
+        const acceptIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "accept");
+        if (typeIdx >= 0 && acceptIdx >= 0) {
+            req.headers.splice(typeIdx, 1);
+            req.headers.splice(typeIdx < acceptIdx ? acceptIdx : acceptIdx + 1, 0, ["content-type", "application/x-www-form-urlencoded; charset=UTF-8"]);
+        }
+    }
+    return {headers: req.headers};
+});
 
 function decodeBorthSeed(seed) {
     return unscramble(reorderByBitWidth(reorderByBitDepth(seed)));
@@ -271,18 +397,18 @@ async function flushEventQueue() {
             url: `${ORIGIN}/events`,
             method: "POST",
             headers: {
-                "User-Agent": USER_AGENT,
-                "Accept": "*/*",
-                "Accept-Language": ACCEPT_LANG,
-                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-                "Referer": sessionContext.iframeUrl,
-                "Origin": ORIGIN,
-                "Sec-GPC": "1",
-                "Sec-Fetch-Dest": "empty",
-                "Sec-Fetch-Mode": "cors",
-                "Sec-Fetch-Site": "same-origin",
-                "DNT": "1",
-                "Priority": "u=4"
+                "sec-ch-ua-platform": '"Linux"',
+                "user-agent": USER_AGENT,
+                "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+                "sec-ch-ua-mobile": "?0",
+                "accept": "*/*",
+                "origin": ORIGIN,
+                "sec-fetch-site": "same-origin",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-dest": "empty",
+                "referer": sessionContext.iframeUrl,
+                "accept-language": ACCEPT_LANG,
+                "priority": "u=4"
             },
             form: {
                 token: sessionContext.token,
@@ -305,9 +431,20 @@ globalThis.parser = {
             url: iframeUrl,
             method: "GET",
             headers: {
-                "Referer": referer,
-                "User-Agent": USER_AGENT,
-                "Accept-Language": ACCEPT_LANG
+                "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+                "sec-ch-ua-mobile": "?0",
+                "sec-ch-ua-platform": '"Linux"',
+                "upgrade-insecure-requests": 1,
+                "user-agent": USER_AGENT,
+                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+                "sec-fetch-site": "cross-site",
+                "sec-fetch-mode": "navigate",
+                "sec-fetch-user": "?1",
+                "sec-fetch-dest": "iframe",
+                "sec-fetch-storage-access": "active",
+                "referer": referer,
+                "accept-language": ACCEPT_LANG,
+                "priority": "u=0, i",
             }
         });
 
@@ -348,18 +485,19 @@ globalThis.parser = {
                 url: `${ORIGIN}/stat`,
                 method: "POST",
                 headers: {
-                    "User-Agent": USER_AGENT,
-                    "Accept": "*/*",
-                    "Accept-Language": ACCEPT_LANG,
-                    "Referer": iframeUrl,
-                    "Origin": ORIGIN,
-                    "X-Requested-With": "XMLHttpRequest",
-                    "Sec-GPC": "1",
-                    "Sec-Fetch-Dest": "empty",
-                    "Sec-Fetch-Mode": "cors",
-                    "Sec-Fetch-Site": "same-origin",
-                    "DNT": "1",
-                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+                    "sec-ch-ua-platform": '"Linux"',
+                    "x-requested-with": "XMLHttpRequest",
+                    "user-agent": USER_AGENT,
+                    "accept": "*/*",
+                    "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+                    "sec-ch-ua-mobile": "?0",
+                    "origin": ORIGIN,
+                    "sec-fetch-site": "same-origin",
+                    "sec-fetch-mode": "cors",
+                    "sec-fetch-dest": "empty",
+                    "referer": iframeUrl,
+                    "accept-language": ACCEPT_LANG,
+                    "priority": "u=1, i",
                 },
                 form: {
                     id: String(activeId),
@@ -367,7 +505,7 @@ globalThis.parser = {
                     token,
                     domain,
                     type: statType,
-                    ab: "false",
+                    ab: "true",
                     load: "links",
                     lid,
                     ms: String(ms)
@@ -382,23 +520,23 @@ globalThis.parser = {
             url: `${ORIGIN}/bnsi/movies/${activeId}`,
             method: "POST",
             headers: {
-                "User-Agent": USER_AGENT,
-                "Accept": "*/*",
-                "Accept-Language": ACCEPT_LANG,
-                "Referer": iframeUrl,
-                "Origin": ORIGIN,
-                "Borth": borth,
-                "X-Requested-With": "XMLHttpRequest",
-                "Sec-GPC": "1",
-                "Sec-Fetch-Dest": "empty",
-                "Sec-Fetch-Mode": "cors",
-                "Sec-Fetch-Site": "same-origin",
-                "DNT": "1",
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+                "sec-ch-ua-platform": '"Linux"',
+                "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+                "sec-ch-ua-mobile": "?0",
+                "x-requested-with": "XMLHttpRequest",
+                "user-agent": USER_AGENT,
+                "accept": "*/*",
+                "borth": borth,
+                "origin": ORIGIN,
+                "sec-fetch-site": "same-origin",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-dest": "empty",
+                "referer": iframeUrl,
+                "accept-language": ACCEPT_LANG,
             },
             form: {
                 token,
-                av1: "false",
+                av1: "true",
                 autoplay: "0",
                 _ref: refToken,
                 lid,
@@ -468,19 +606,28 @@ globalThis.parser = {
         } else {
             throw new Error("Session is blocked or rate-limited by Alloha (no WS credentials in BNSI response)");
         }
+        let streams = Object.entries(s.quality).map(([quality, rawUrls]) => ({
+            quality,
+            urls: rawUrls.split(" or ").map(u => u.trim())
+        }));
 
-        const headers = {
-            "Accept": "*/*",
-            "Origin": ORIGIN,
-            "Referer": iframeUrl,
-            "User-Agent": USER_AGENT,
-            "Accept-Language": ACCEPT_LANG,
-            "Sec-Fetch-Dest": "empty",
-            "Sec-Fetch-Mode": "cors",
-            "Sec-Fetch-Site": "cross-site",
-            "Accepts-Controls": edgeHash
-        };
-        if (authHeader) headers["Authorizations"] = authHeader;
+        optionsHeaders["Referer"] = iframeUrl;
+        headers["Referer"] = iframeUrl;
+        headers["Accepts-Controls"] = edgeHash;
+
+        const response = await bridge.http({
+            url: streams[state.resolution].urls[0],
+            method: "GET",
+            headers: {}
+        });
+        if (response.status < 200 || response.status >= 300) {
+            throw new Error(`GET HTTP ${response.status}`);
+        }
+
+        gotManifest = false;
+        indexContent.body = response.body;
+        indexContent.status = response.status;
+        indexContent.headers = response.headers;
 
         const guard = authHeader ? authHeader.replace("Bearer ", "").trim() : "";
 
@@ -489,10 +636,19 @@ globalThis.parser = {
                 url: `${ORIGIN}/stat`,
                 method: "POST",
                 headers: {
-                    "User-Agent": USER_AGENT,
-                    "Referer": iframeUrl,
-                    "Origin": ORIGIN,
-                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+                    "sec-ch-ua-platform": '"Linux"',
+                    "x-requested-with": "XMLHttpRequest",
+                    "user-agent": USER_AGENT,
+                    "accept": "*/*",
+                    "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+                    "sec-ch-ua-mobile": "?0",
+                    "origin": ORIGIN,
+                    "sec-fetch-site": "same-origin",
+                    "sec-fetch-mode": "cors",
+                    "sec-fetch-dest": "empty",
+                    "referer": iframeUrl,
+                    "accept-language": ACCEPT_LANG,
+                    "priority": "u=1, i",
                 },
                 form: {
                     id: String(activeId),
@@ -500,7 +656,7 @@ globalThis.parser = {
                     token,
                     domain,
                     type: statType,
-                    ab: "false",
+                    ab: "true",
                     load: "ready",
                     lid,
                     ms: String(2500 + Math.floor(Math.random() * 500))
@@ -520,15 +676,14 @@ globalThis.parser = {
         SENT_MGPO_MILESTONES.add(0);
 
         return {
-            translations: dto.hlsSource.map(s => ({
-                id: s.audioId,
-                name: s.label,
-                isDefault: Boolean(s.default),
-                streams: Object.entries(s.quality).map(([quality, rawUrls]) => ({
-                    quality,
-                    urls: rawUrls.split(" or ").map(u => u.trim())
-                }))
-            })),
+            translations: dto.hlsSource.map(s => {
+                return ({
+                    id: s.audioId,
+                    name: s.label,
+                    isDefault: Boolean(s.default),
+                    streams: streams
+                });
+            }),
             skipTimes: (dto.skipTime || "").split(",").map(seg => {
                 const [a, b] = seg.split("-").map(Number);
                 return (!isNaN(a) && !isNaN(b)) ? {start: a, end: b} : null;
@@ -664,7 +819,7 @@ function startHeartbeat() {
             checkEventPercentMilestones();
         }
 
-        if (heartbeatTick % 3 === 0) {
+        if (heartbeatTick % 3 === 1) {
             flushEventQueue().catch(() => {
             });
 
@@ -736,7 +891,7 @@ function connectWs(onInitialHash) {
                 if (msg.ttl > 0) {
                     currentTtlMs = msg.ttl * 1000;
                 }
-                bridge.emitHeaders({"Accepts-Controls": msg.edge_hash});
+                headers["Accepts-Controls"] = msg.edge_hash;
                 if (onInitialHash) {
                     onInitialHash(msg.edge_hash);
                     onInitialHash = null;
@@ -818,12 +973,19 @@ async function sendMgpoStat(percent = null) {
             url: `${ORIGIN}/stat`,
             method: "POST",
             headers: {
-                "User-Agent": USER_AGENT,
-                "Accept": "*/*",
-                "Referer": sessionContext.iframeUrl,
-                "Origin": ORIGIN,
-                "X-Requested-With": "XMLHttpRequest",
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+                "sec-ch-ua-platform": '"Linux"',
+                "x-requested-with": "XMLHttpRequest",
+                "user-agent": USER_AGENT,
+                "accept": "*/*",
+                "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
+                "sec-ch-ua-mobile": "?0",
+                "origin": ORIGIN,
+                "sec-fetch-site": "same-origin",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-dest": "empty",
+                "referer": sessionContext.iframeUrl,
+                "accept-language": ACCEPT_LANG,
+                "priority": "u=1, i",
             },
             form
         });

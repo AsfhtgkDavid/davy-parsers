@@ -6,7 +6,16 @@ import dev.daika.davyparsers.js.NativeBridge
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Headers
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
 
 class JsParser(
     private val parserId: String,
@@ -20,19 +29,21 @@ class JsParser(
     private var qjs: QuickJs? = null
     private var bridge: NativeBridge? = null
 
+    private val interceptSeq = AtomicInteger(0)
+    private val pendingIntercepts = ConcurrentHashMap<Int, CompletableDeferred<String?>>()
+
     override fun canParse(iframeUrl: String): Boolean = urlPredicate(iframeUrl)
 
     override suspend fun parse(
         iframeUrl: String,
         referer: String,
-        onHeadersChanged: (Map<String, String>) -> Unit
     ): PlayerData {
-        return try {
-            executeParse(iframeUrl, referer, onHeadersChanged, forceRefresh = false)
+        val result: PlayerData = try {
+            executeParse(iframeUrl, referer, forceRefresh = false)
         } catch (_: Exception) {
             closeSession()
             try {
-                executeParse(iframeUrl, referer, onHeadersChanged, forceRefresh = true)
+                executeParse(iframeUrl, referer, forceRefresh = true)
             } catch (retryError: Exception) {
                 throw JsParserException(
                     "[$parserId] Parse failed even after script refresh: ${retryError.message}",
@@ -40,12 +51,13 @@ class JsParser(
                 )
             }
         }
+        result.networkInterceptor = ::intercept
+        return result
     }
 
     private suspend fun executeParse(
         iframeUrl: String,
         referer: String,
-        onHeadersChanged: (Map<String, String>) -> Unit,
         forceRefresh: Boolean
     ): PlayerData {
         closeSession()
@@ -54,7 +66,7 @@ class JsParser(
         val jsDispatcher = Dispatchers.IO.limitedParallelism(1)
         val scope = CoroutineScope(SupervisorJob() + jsDispatcher)
         val runtime = QuickJs.create(jobDispatcher = jsDispatcher)
-        val nativeBridge = NativeBridge(client, scope, onHeadersChanged)
+        val nativeBridge = NativeBridge(client, scope, networkInterceptor = ::intercept)
 
         sessionScope = scope
         qjs = runtime
@@ -95,8 +107,6 @@ class JsParser(
         )
 
         val resultJson = resultDeferred.await()
-        return json.decodeFromString<PlayerData>(resultJson)
-
         return json.decodeFromString<PlayerData>(resultJson)
     }
 
@@ -153,6 +163,84 @@ class JsParser(
         } else {
             scope?.cancel()
         }
+
+        pendingIntercepts.values.forEach { it.complete(null) }
+        pendingIntercepts.clear()
+    }
+
+    private fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val scope = sessionScope ?: return chain.proceed(request)
+        val runtime = qjs ?: return chain.proceed(request)
+
+        val headersList = (0 until request.headers.size).map { i ->
+            listOf(request.headers.name(i), request.headers.value(i))
+        }
+
+        val payload = json.encodeToString(
+            JsNetworkRequest(
+                url = request.url.toString(),
+                method = request.method,
+                headers = headersList
+            )
+        )
+
+        val callId = interceptSeq.incrementAndGet()
+        val deferred = CompletableDeferred<String?>()
+        pendingIntercepts[callId] = deferred
+
+        scope.launch {
+            runCatching {
+                runtime.evaluate<Any?>("globalThis.bridge?._onNetworkRequest?.($payload, $callId)")
+            }.onFailure {
+                pendingIntercepts.remove(callId)?.complete(null)
+            }
+        }
+
+        val modifiedJson = runBlocking {
+            withTimeoutOrNull(15.seconds) {
+                deferred.await()
+            }
+        }
+        pendingIntercepts.remove(callId)
+
+        if (modifiedJson == null) {
+            return chain.proceed(request)
+        }
+
+        val interceptResult = json.decodeFromString<JsInterceptResult>(modifiedJson)
+
+        val parsedHeaders = Headers.Builder().apply {
+            interceptResult.headers?.forEach { pair ->
+                if (pair.size >= 2) {
+                    addUnsafeNonAscii(pair[0], pair[1])
+                }
+            }
+        }.build()
+
+        if (interceptResult.body != null || interceptResult.status != null) {
+            val contentType = parsedHeaders["Content-Type"]?.toMediaTypeOrNull()
+                ?: "text/plain; charset=utf-8".toMediaTypeOrNull()
+
+            val code = interceptResult.status ?: 200
+
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message(if (code == 200) "OK" else "Intercepted")
+                .headers(parsedHeaders)
+                .body((interceptResult.body ?: "").toResponseBody(contentType))
+                .build()
+        }
+
+        val finalRequest = if (interceptResult.headers != null) {
+            request.newBuilder().headers(parsedHeaders).build()
+        } else {
+            request
+        }
+
+        return chain.proceed(finalRequest)
     }
 
     companion object {
@@ -184,6 +272,8 @@ class JsParser(
 
             globalThis.atob = (b64) => __nativeBase64Decode(b64);
             globalThis.btoa = (str) => __nativeBase64Encode(str);
+            
+            let __networkInterceptor = null;
 
             globalThis.bridge = {
                 async http(opts) {
@@ -206,8 +296,20 @@ class JsParser(
                     __wsListeners.set(id, socket);
                     return socket;
                 },
-                emitHeaders(headers) {
-                    __nativeEmitHeaders(JSON.stringify(headers));
+                setNetworkInterceptor(fn) {
+                    __networkInterceptor = fn;
+                },
+                async _onNetworkRequest(req) {
+                    try {
+                        if (!__networkInterceptor) {
+                            __nativeOnNetworkResult(callId, null);
+                            return;
+                        }
+                        const result = await __networkInterceptor(req);
+                        __nativeOnNetworkResult(callId, result ? JSON.stringify(result) : null);
+                    } catch (e) {
+                        __nativeOnNetworkResult(callId, null);
+                    }
                 },
                 sha256: (s) => __nativeHash("SHA-256", s),
                 md5: (s) => __nativeHash("MD5", s),
@@ -230,3 +332,17 @@ private data class JsEventDto(
 
 class JsParserException(message: String, cause: Throwable? = null) :
     ParserException(message, cause)
+
+@Serializable
+private data class JsNetworkRequest(
+    val url: String,
+    val method: String,
+    val headers: List<List<String>>
+)
+
+@Serializable
+private data class JsInterceptResult(
+    val headers: List<List<String>>? = null,
+    val status: Int? = null,
+    val body: String? = null
+)

@@ -22,14 +22,16 @@ import javax.crypto.spec.SecretKeySpec
 internal class NativeBridge(
     baseClient: OkHttpClient,
     private val scope: CoroutineScope,
-    private val onHeadersChanged: (Map<String, String>) -> Unit
+    networkInterceptor: (Interceptor.Chain) -> Response
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = baseClient.newBuilder()
         .cookieJar(InMemoryCookieJar())
+        .addNetworkInterceptor(networkInterceptor)
         .build()
 
     private val wsClient = httpClient.newBuilder()
+        .addNetworkInterceptor(networkInterceptor)
         .build()
 
     private val sockets = ConcurrentHashMap<Int, WebSocket>()
@@ -137,12 +139,6 @@ internal class NativeBridge(
         qjs.function("__nativeClearInterval") { args ->
             val timerId = (args[0] as Number).toInt()
             timers.remove(timerId)?.cancel()
-        }
-
-        qjs.function("__nativeEmitHeaders") { args ->
-            val headersJson = args[0] as String
-            val map = json.decodeFromString<Map<String, String>>(headersJson)
-            onHeadersChanged(map)
         }
 
         qjs.function("__nativeBase64Encode") { args ->

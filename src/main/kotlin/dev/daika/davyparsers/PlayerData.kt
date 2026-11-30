@@ -1,6 +1,8 @@
 package dev.daika.davyparsers
 
 import kotlinx.serialization.Serializable
+import okhttp3.Interceptor
+import okhttp3.Response
 
 /** Describes one audio translation and its available streams. */
 @Serializable
@@ -41,5 +43,6 @@ data class PlayerData(
     val translations: List<Translation>,
     val skipTimes: List<TimeInterval> = emptyList(),
     val subtitles: List<SubtitleTrack> = emptyList(),
-    val headers: Map<String, String> = emptyMap()
+    /** VAR ONLY FOR INTERNAL CHANGING. This is a function that should be used to set needed headers. */
+    var networkInterceptor: (Interceptor.Chain) -> Response = { chain -> chain.proceed(chain.request()) }
 )
