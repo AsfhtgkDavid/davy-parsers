@@ -118,8 +118,8 @@ bridge.setNetworkInterceptor(async (req) => {
         }
         await bridge.http({
             url: req.url,
-            method: req.method,
-            headers: req.headers
+            method: "OPTIONS",
+            headers: {"X-Is-Intercepted": "true", ...optionsHeaders}
         });
         let headers = [];
         for (const [k, v] of Object.entries(globalThis.headers)) {
@@ -434,7 +434,7 @@ globalThis.parser = {
                 "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
                 "sec-ch-ua-mobile": "?0",
                 "sec-ch-ua-platform": '"Linux"',
-                "upgrade-insecure-requests": 1,
+                "upgrade-insecure-requests": "1",
                 "user-agent": USER_AGENT,
                 "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
                 "sec-fetch-site": "cross-site",
@@ -606,7 +606,7 @@ globalThis.parser = {
         } else {
             throw new Error("Session is blocked or rate-limited by Alloha (no WS credentials in BNSI response)");
         }
-        let streams = Object.entries(s.quality).map(([quality, rawUrls]) => ({
+        let streams = Object.entries(dto.hlsSource.find(s => s.default).quality).map(([quality, rawUrls]) => ({
             quality,
             urls: rawUrls.split(" or ").map(u => u.trim())
         }));

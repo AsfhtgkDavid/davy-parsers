@@ -86,6 +86,11 @@ class JsParser(
                 JsParserException(args.getOrNull(0)?.toString() ?: "Unknown JS error")
             )
         }
+        runtime.function("__nativeOnNetworkResult") { args ->
+            val id = (args[0] as Number).toInt()
+            val resJson = args.getOrNull(1) as? String
+            pendingIntercepts.remove(id)?.complete(resJson)
+        }
 
         val escapedUrl = json.encodeToString(iframeUrl)
         val escapedRef = json.encodeToString(referer)
@@ -169,18 +174,24 @@ class JsParser(
     }
 
     private fun intercept(chain: Interceptor.Chain): Response {
-        val request = chain.request()
-        val scope = sessionScope ?: return chain.proceed(request)
-        val runtime = qjs ?: return chain.proceed(request)
+        val originalRequest = chain.request()
+        if (originalRequest.header("X-Is-Intercepted") != null) {
+            return chain.proceed(
+                originalRequest.newBuilder().removeHeader("X-Is-Intercepted").build()
+            )
+        }
 
-        val headersList = (0 until request.headers.size).map { i ->
-            listOf(request.headers.name(i), request.headers.value(i))
+        val scope = sessionScope ?: return chain.proceed(originalRequest)
+        val runtime = qjs ?: return chain.proceed(originalRequest)
+
+        val headersList = (0 until originalRequest.headers.size).map { i ->
+            listOf(originalRequest.headers.name(i), originalRequest.headers.value(i))
         }
 
         val payload = json.encodeToString(
             JsNetworkRequest(
-                url = request.url.toString(),
-                method = request.method,
+                url = originalRequest.url.toString(),
+                method = originalRequest.method,
                 headers = headersList
             )
         )
@@ -205,14 +216,14 @@ class JsParser(
         pendingIntercepts.remove(callId)
 
         if (modifiedJson == null) {
-            return chain.proceed(request)
+            return chain.proceed(originalRequest)
         }
 
         val interceptResult = json.decodeFromString<JsInterceptResult>(modifiedJson)
 
         val parsedHeaders = Headers.Builder().apply {
             interceptResult.headers?.forEach { pair ->
-                if (pair.size >= 2) {
+                if (pair.size >= 2 && !pair[0].equals("X-Is-Intercepted", ignoreCase = true)) {
                     addUnsafeNonAscii(pair[0], pair[1])
                 }
             }
@@ -225,7 +236,7 @@ class JsParser(
             val code = interceptResult.status ?: 200
 
             return Response.Builder()
-                .request(request)
+                .request(originalRequest)
                 .protocol(Protocol.HTTP_1_1)
                 .code(code)
                 .message(if (code == 200) "OK" else "Intercepted")
@@ -235,9 +246,9 @@ class JsParser(
         }
 
         val finalRequest = if (interceptResult.headers != null) {
-            request.newBuilder().headers(parsedHeaders).build()
+            originalRequest.newBuilder().headers(parsedHeaders).build()
         } else {
-            request
+            originalRequest
         }
 
         return chain.proceed(finalRequest)
@@ -299,7 +310,7 @@ class JsParser(
                 setNetworkInterceptor(fn) {
                     __networkInterceptor = fn;
                 },
-                async _onNetworkRequest(req) {
+                async _onNetworkRequest(req, callId) {
                     try {
                         if (!__networkInterceptor) {
                             __nativeOnNetworkResult(callId, null);
