@@ -18,17 +18,29 @@ internal suspend fun Call.await(): Response {
             this.cancel()
         }
 
-        this.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (!continuation.isCancelled) {
-                    continuation.resumeWithException(e)
+        try {
+            this.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
                 }
-            }
 
-            override fun onResponse(call: Call, response: Response) {
-                continuation.resume(response)
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isActive) {
+                        continuation.resume(response) { _, res, _ ->
+                            res.close()
+                        }
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            if (continuation.isActive) {
+                continuation.resumeWithException(t)
             }
-        })
+        }
     }
 }
 

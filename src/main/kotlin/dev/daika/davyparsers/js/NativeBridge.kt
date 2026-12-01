@@ -16,6 +16,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -31,7 +32,6 @@ internal class NativeBridge(
         .build()
 
     private val wsClient = httpClient.newBuilder()
-        .addNetworkInterceptor(networkInterceptor)
         .build()
 
     private val sockets = ConcurrentHashMap<Int, WebSocket>()
@@ -39,41 +39,72 @@ internal class NativeBridge(
     private var nextId = 1
 
     fun install(qjs: QuickJs) {
-        qjs.asyncFunction("__nativeHttp") { args ->
+        qjs.function("__nativeHttp") { args ->
+            val reqId = nextId++
             val reqJson = args[0] as String
-            val reqDto = json.decodeFromString<JsHttpRequest>(reqJson)
 
-            val builder = Request.Builder().url(reqDto.url)
-            reqDto.headers.forEach { (k, v) -> builder.header(k, v) }
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val reqDto = json.decodeFromString<JsHttpRequest>(reqJson)
+                    val builder = Request.Builder().url(reqDto.url)
+                    reqDto.headers.forEach { (k, v) -> builder.header(k, v) }
 
-            val method = reqDto.method.uppercase()
-            val body = when {
-                method == "GET" || method == "HEAD" -> null
-                reqDto.form != null -> FormBody.Builder().apply {
-                    reqDto.form.forEach { (k, v) -> add(k, v) }
-                }.build()
+                    val method = reqDto.method.uppercase()
+                    val body = when {
+                        method == "GET" || method == "HEAD" -> null
+                        reqDto.form != null -> {
+                            val encoded = reqDto.form.entries.joinToString("&") { (k, v) ->
+                                "${java.net.URLEncoder.encode(k, "UTF-8")}=${java.net.URLEncoder.encode(v, "UTF-8")}"
+                            }
+                            encoded.toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
+                        }
 
-                reqDto.body != null -> {
-                    val contentType = reqDto.headers["Content-Type"] ?: "text/plain; charset=utf-8"
-                    reqDto.body.toRequestBody(contentType.toMediaType())
+                        reqDto.body != null -> {
+                            val contentType = reqDto.headers["Content-Type"] ?: "text/plain; charset=utf-8"
+                            reqDto.body.toRequestBody(contentType.toMediaType())
+                        }
+
+                        else -> ByteArray(0).toRequestBody(null)
+                    }
+
+                    builder.method(method, body)
+
+                    httpClient.newCall(builder.build()).await().use { response ->
+                        val respHeaders = response.headers.toMultimap()
+                            .mapValues { (_, values) -> values.joinToString(", ") }
+                        val respBody = if (respHeaders.keys.any { it.equals("content-encoding", true) }) {
+                            val encoding = respHeaders.entries
+                                .firstOrNull { it.key.equals("content-encoding", true) }?.value ?: ""
+                            if (encoding.equals("gzip", true)) {
+                                GZIPInputStream(response.body.bytes().inputStream())
+                                    .readAllBytes()
+                                    .toString(Charsets.UTF_8)
+                            } else {
+                                response.body.string()
+                            }
+                        } else {
+                            response.body.string()
+                        }
+
+                        json.encodeToString(
+                            JsHttpResponse(
+                                status = response.code,
+                                url = response.request.url.toString(),
+                                headers = respHeaders,
+                                body = respBody
+                            )
+                        )
+                    }
+                }.onSuccess { resultJson ->
+                    val escaped = json.encodeToString(resultJson)
+                    dispatchToJs(qjs, "globalThis.__onHttpResolve?.($reqId, $escaped)")
+                }.onFailure { err ->
+                    val escaped = json.encodeToString(err.message ?: "HTTP error")
+                    dispatchToJs(qjs, "globalThis.__onHttpReject?.($reqId, $escaped)")
                 }
-
-                else -> ByteArray(0).toRequestBody(null)
             }
 
-            builder.method(method, body)
-
-            httpClient.newCall(builder.build()).await().use { response ->
-                val respHeaders = response.headers.toMultimap()
-                    .mapValues { (_, values) -> values.joinToString(", ") }
-                val respDto = JsHttpResponse(
-                    status = response.code,
-                    url = response.request.url.toString(),
-                    headers = respHeaders,
-                    body = response.body.string()
-                )
-                json.encodeToString(respDto)
-            }
+            reqId
         }
 
         qjs.function("__nativeWsOpen") { args ->

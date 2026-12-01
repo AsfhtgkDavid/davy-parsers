@@ -29,9 +29,6 @@ class JsParser(
     private var qjs: QuickJs? = null
     private var bridge: NativeBridge? = null
 
-    private val interceptSeq = AtomicInteger(0)
-    private val pendingIntercepts = ConcurrentHashMap<Int, CompletableDeferred<String?>>()
-
     override fun canParse(iframeUrl: String): Boolean = urlPredicate(iframeUrl)
 
     override suspend fun parse(
@@ -64,7 +61,7 @@ class JsParser(
 
         val scriptCode = scriptProvider.getScript(parserId, forceRefresh)
         val jsDispatcher = Dispatchers.IO.limitedParallelism(1)
-        val scope = CoroutineScope(SupervisorJob() + jsDispatcher)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val runtime = QuickJs.create(jobDispatcher = jsDispatcher)
         val nativeBridge = NativeBridge(client, scope, networkInterceptor = ::intercept)
 
@@ -85,11 +82,6 @@ class JsParser(
             resultDeferred.completeExceptionally(
                 JsParserException(args.getOrNull(0)?.toString() ?: "Unknown JS error")
             )
-        }
-        runtime.function("__nativeOnNetworkResult") { args ->
-            val id = (args[0] as Number).toInt()
-            val resJson = args.getOrNull(1) as? String
-            pendingIntercepts.remove(id)?.complete(resJson)
         }
 
         val escapedUrl = json.encodeToString(iframeUrl)
@@ -168,20 +160,12 @@ class JsParser(
         } else {
             scope?.cancel()
         }
-
-        pendingIntercepts.values.forEach { it.complete(null) }
-        pendingIntercepts.clear()
     }
 
     private fun intercept(chain: Interceptor.Chain): Response {
         val originalRequest = chain.request()
-        if (originalRequest.header("X-Is-Intercepted") != null) {
-            return chain.proceed(
-                originalRequest.newBuilder().removeHeader("X-Is-Intercepted").build()
-            )
-        }
-
-        val scope = sessionScope ?: return chain.proceed(originalRequest)
+        println("[$parserId] Intercepting request: ${originalRequest.method} ${originalRequest.url} ${sessionScope != null} ${qjs != null}")
+        if (sessionScope == null) return chain.proceed(originalRequest)
         val runtime = qjs ?: return chain.proceed(originalRequest)
 
         val headersList = (0 until originalRequest.headers.size).map { i ->
@@ -196,43 +180,48 @@ class JsParser(
             )
         )
 
-        val callId = interceptSeq.incrementAndGet()
-        val deferred = CompletableDeferred<String?>()
-        pendingIntercepts[callId] = deferred
-
-        scope.launch {
-            runCatching {
-                runtime.evaluate<Any?>("globalThis.bridge?._onNetworkRequest?.($payload, $callId)")
-            }.onFailure {
-                pendingIntercepts.remove(callId)?.complete(null)
+        val modifiedJson = runCatching {
+            runBlocking {
+                withTimeoutOrNull(5.seconds) {
+                    runtime.evaluate<String?>("globalThis.bridge?._onNetworkRequest?.($payload)")
+                }
             }
-        }
+        }.onFailure { e ->
+            System.err.println("[$parserId] Interceptor JS error: ${e.message}")
+        }.getOrNull() ?: return chain.proceed(originalRequest)
 
-        val modifiedJson = runBlocking {
-            withTimeoutOrNull(15.seconds) {
-                deferred.await()
-            }
-        }
-        pendingIntercepts.remove(callId)
+        val interceptResult = runCatching {
+            json.decodeFromString<JsInterceptResult>(modifiedJson)
+        }.onFailure { e ->
+            System.err.println("[$parserId] Interceptor JSON decode error: ${e.message}\nRaw: $modifiedJson")
+        }.getOrNull() ?: return chain.proceed(originalRequest)
+        println("[$parserId] Interceptor result: $interceptResult")
 
-        if (modifiedJson == null) {
-            return chain.proceed(originalRequest)
-        }
+        interceptResult.preflight?.let { pre ->
+            val preHeaders = Headers.Builder().apply {
+                pre.headers.forEach { pair ->
+                    if (pair.size >= 2) addUnsafeNonAscii(pair[0], pair[1])
+                }
+            }.build()
 
-        val interceptResult = json.decodeFromString<JsInterceptResult>(modifiedJson)
+            val preRequest = originalRequest.newBuilder()
+                .url(pre.url ?: originalRequest.url.toString())
+                .method(pre.method, null)
+                .headers(preHeaders)
+                .build()
+
+            chain.proceed(preRequest).close()
+        }
 
         val parsedHeaders = Headers.Builder().apply {
             interceptResult.headers?.forEach { pair ->
-                if (pair.size >= 2 && !pair[0].equals("X-Is-Intercepted", ignoreCase = true)) {
-                    addUnsafeNonAscii(pair[0], pair[1])
-                }
+                if (pair.size >= 2) addUnsafeNonAscii(pair[0], pair[1])
             }
         }.build()
 
         if (interceptResult.body != null || interceptResult.status != null) {
             val contentType = parsedHeaders["Content-Type"]?.toMediaTypeOrNull()
                 ?: "text/plain; charset=utf-8".toMediaTypeOrNull()
-
             val code = interceptResult.status ?: 200
 
             return Response.Builder()
@@ -271,6 +260,22 @@ class JsParser(
                 __timers.delete(handle.cbId);
                 __nativeClearInterval(handle.nativeId);
             };
+            
+            const __httpPending = new Map();
+            globalThis.__onHttpResolve = (id, raw) => {
+                const p = __httpPending.get(id);
+                if (p) {
+                    __httpPending.delete(id);
+                    p.resolve(JSON.parse(raw));
+                }
+            };
+            globalThis.__onHttpReject = (id, msg) => {
+                const p = __httpPending.get(id);
+                if (p) {
+                    __httpPending.delete(id);
+                    p.reject(new Error(msg));
+                }
+            };
 
             const __wsListeners = new Map();
             globalThis.__onWsOpen = (id) => __wsListeners.get(id)?.onopen?.();
@@ -288,8 +293,10 @@ class JsParser(
 
             globalThis.bridge = {
                 async http(opts) {
-                    const raw = await __nativeHttp(JSON.stringify(opts));
-                    return JSON.parse(raw);
+                    return new Promise((resolve, reject) => {
+                        const id = __nativeHttp(JSON.stringify(opts));
+                        __httpPending.set(id, { resolve, reject });
+                    });
                 },
                 wsOpen(url, headers = {}) {
                     const id = __nativeWsOpen(url, JSON.stringify(headers));
@@ -310,16 +317,13 @@ class JsParser(
                 setNetworkInterceptor(fn) {
                     __networkInterceptor = fn;
                 },
-                async _onNetworkRequest(req, callId) {
+                _onNetworkRequest(req) {
+                    if (!__networkInterceptor) return null;
                     try {
-                        if (!__networkInterceptor) {
-                            __nativeOnNetworkResult(callId, null);
-                            return;
-                        }
-                        const result = await __networkInterceptor(req);
-                        __nativeOnNetworkResult(callId, result ? JSON.stringify(result) : null);
+                        const result = __networkInterceptor(req);
+                        return result ? JSON.stringify(result) : null;
                     } catch (e) {
-                        __nativeOnNetworkResult(callId, null);
+                        return null;
                     }
                 },
                 sha256: (s) => __nativeHash("SHA-256", s),
@@ -355,5 +359,13 @@ private data class JsNetworkRequest(
 private data class JsInterceptResult(
     val headers: List<List<String>>? = null,
     val status: Int? = null,
-    val body: String? = null
+    val body: String? = null,
+    val preflight: JsPreflightRequest? = null
+)
+
+@Serializable
+private data class JsPreflightRequest(
+    val method: String = "OPTIONS",
+    val url: String? = null,
+    val headers: List<List<String>>
 )

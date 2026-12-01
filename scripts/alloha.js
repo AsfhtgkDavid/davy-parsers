@@ -56,7 +56,8 @@ let optionsHeaders = {
     "Sec-Fetch-Site": "cross-site",
     "Sec-Fetch-Dest": "empty",
     "Referer": "",
-    "Accept-Language": ACCEPT_LANG
+    "Accept-Language": ACCEPT_LANG,
+    "Accept-Encoding": "gzip",
 };
 let headers = {
     "Authorizations": "",
@@ -70,7 +71,8 @@ let headers = {
     "Sec-Fetch-Mode": "cors",
     "Sec-Fetch-Dest": "empty",
     "Referer": "",
-    "Accept-Language": ACCEPT_LANG
+    "Accept-Language": ACCEPT_LANG,
+    "Accept-Encoding": "gzip",
 };
 
 let sessionContext = null;
@@ -80,7 +82,23 @@ const SENT_EVENT_PERCENTS = new Set();
 const MGPO_MILESTONES = [0, 10, 30, 60, 97];
 const EVENT_PERCENT_MILESTONES = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 
-bridge.setNetworkInterceptor(async (req) => {
+function moveHeaderAfter(headers, targetName, anchorName) {
+    const targetIdx = headers.findIndex(([k]) => k.toLowerCase() === targetName.toLowerCase());
+    if (targetIdx < 0) return;
+    const [header] = headers.splice(targetIdx, 1);
+    if (!anchorName) {
+        headers.push(header);
+        return;
+    }
+    const anchorIdx = headers.findIndex(([k]) => k.toLowerCase() === anchorName.toLowerCase());
+    if (anchorIdx >= 0) {
+        headers.splice(anchorIdx + 1, 0, header);
+    } else {
+        headers.push(header);
+    }
+}
+
+bridge.setNetworkInterceptor((req) => {
     if (req.url.includes("/ws/")) {
         const getHeader = (name) =>
             req.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
@@ -112,20 +130,27 @@ bridge.setNetworkInterceptor(async (req) => {
 
         return {headers: ordered};
     } else if (!req.url.includes("alloha.yani.tv")) {
-        if (req.url.split("/").pop() === "master.m3u8" && !gotManifest) {
+        if (req.url.split("/").pop().split("?")[0] === "master.m3u8" && !gotManifest) {
             gotManifest = true;
             return indexContent;
         }
-        await bridge.http({
-            url: req.url,
-            method: "OPTIONS",
-            headers: {"X-Is-Intercepted": "true", ...optionsHeaders}
-        });
-        let headers = [];
-        for (const [k, v] of Object.entries(globalThis.headers)) {
-            headers.push([k, v]);
-        }
-        return {headers};
+        const host = req.url.split("/")[2];
+        const preflightHeaders = [
+            ["Host", host],
+            ["Connection", "keep-alive"],
+            ...Object.entries(optionsHeaders)
+        ];
+        return {
+            preflight: {
+                method: "OPTIONS",
+                headers: preflightHeaders
+            },
+            headers: [
+                ["Host", host],
+                ["Connection", "keep-alive"],
+                ...Object.entries(headers)
+            ]
+        };
     }
 
     const clIndex = req.headers.findIndex(([k]) => k.toLowerCase() === "content-length");
@@ -134,6 +159,7 @@ bridge.setNetworkInterceptor(async (req) => {
         req.headers.unshift(clHeader);
     }
 
+    moveHeaderAfter(req.headers, "accept-language", "accept-encoding");
     const encIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "accept-encoding");
     const langIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "accept-language");
     if (encIdx >= 0 && langIdx >= 0) {
@@ -141,23 +167,7 @@ bridge.setNetworkInterceptor(async (req) => {
         req.headers.splice(langIdx < encIdx ? encIdx : encIdx + 1, 0, langHeader);
     }
 
-    const priorityIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "priority");
-    if (priorityIdx >= 0) {
-        const [priorityHeader] = req.headers.splice(priorityIdx, 1);
-        req.headers.push(priorityHeader);
-    }
-
-    const connectionIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "connection");
-    if (connectionIdx >= 0) {
-        const [connectionHeader] = req.headers.splice(connectionIdx, 1);
-        req.headers.unshift(connectionHeader);
-    }
-
-    const hostIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "host");
-    if (hostIdx >= 0) {
-        const [hostHeader] = req.headers.splice(hostIdx, 1);
-        req.headers.unshift(hostHeader);
-    }
+    moveHeaderAfter(req.headers, "priority", null);
 
     if (req.url.includes("stat") || req.url.includes("events")) {
         const typeIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "content-type");
@@ -408,6 +418,7 @@ async function flushEventQueue() {
                 "sec-fetch-dest": "empty",
                 "referer": sessionContext.iframeUrl,
                 "accept-language": ACCEPT_LANG,
+                "accept-encoding": "gzip, deflate, br",
                 "priority": "u=4"
             },
             form: {
@@ -443,6 +454,7 @@ globalThis.parser = {
                 "sec-fetch-dest": "iframe",
                 "sec-fetch-storage-access": "active",
                 "referer": referer,
+                "accept-encoding": "gzip, deflate, br",
                 "accept-language": ACCEPT_LANG,
                 "priority": "u=0, i",
             }
@@ -478,7 +490,7 @@ globalThis.parser = {
         const movieTypeRaw = extractFromBlock("movie", "type") || "movie";
         const statType = movieTypeRaw.charAt(0) || "m";
         const isTrailer = movieTypeRaw === "trailer";
-        const ms = 1100 + Math.floor(Math.random() * 900);
+        const ms = 4100 + Math.floor(Math.random() * 900);
 
         try {
             await bridge.http({
@@ -496,6 +508,7 @@ globalThis.parser = {
                     "sec-fetch-mode": "cors",
                     "sec-fetch-dest": "empty",
                     "referer": iframeUrl,
+                    "accept-encoding": "gzip, deflate, br",
                     "accept-language": ACCEPT_LANG,
                     "priority": "u=1, i",
                 },
@@ -531,6 +544,7 @@ globalThis.parser = {
                 "sec-fetch-site": "same-origin",
                 "sec-fetch-mode": "cors",
                 "sec-fetch-dest": "empty",
+                "accept-encoding": "gzip, deflate, br",
                 "referer": iframeUrl,
                 "accept-language": ACCEPT_LANG,
             },
@@ -606,7 +620,7 @@ globalThis.parser = {
         } else {
             throw new Error("Session is blocked or rate-limited by Alloha (no WS credentials in BNSI response)");
         }
-        let streams = Object.entries(dto.hlsSource.find(s => s.default).quality).map(([quality, rawUrls]) => ({
+        let streams = Object.entries(defaultSource.quality).map(([quality, rawUrls]) => ({
             quality,
             urls: rawUrls.split(" or ").map(u => u.trim())
         }));
@@ -614,9 +628,11 @@ globalThis.parser = {
         optionsHeaders["Referer"] = iframeUrl;
         headers["Referer"] = iframeUrl;
         headers["Accepts-Controls"] = edgeHash;
+        headers["Authorizations"] = authHeader || "";
 
+        gotManifest = true;
         const response = await bridge.http({
-            url: streams[state.resolution].urls[0],
+            url: streams.find(s => s.quality === state.resolution).urls[0],
             method: "GET",
             headers: {}
         });
@@ -627,7 +643,7 @@ globalThis.parser = {
         gotManifest = false;
         indexContent.body = response.body;
         indexContent.status = response.status;
-        indexContent.headers = response.headers;
+        indexContent.headers = Object.entries(response.headers);
 
         const guard = authHeader ? authHeader.replace("Bearer ", "").trim() : "";
 
@@ -647,6 +663,7 @@ globalThis.parser = {
                     "sec-fetch-mode": "cors",
                     "sec-fetch-dest": "empty",
                     "referer": iframeUrl,
+                    "accept-encoding": "gzip, deflate, br",
                     "accept-language": ACCEPT_LANG,
                     "priority": "u=1, i",
                 },
@@ -659,7 +676,7 @@ globalThis.parser = {
                     ab: "true",
                     load: "ready",
                     lid,
-                    ms: String(2500 + Math.floor(Math.random() * 500))
+                    ms: Number(ms + Math.floor(Math.random() * 300)).toString()
                 }
             });
         } catch (_) {
@@ -671,17 +688,16 @@ globalThis.parser = {
         enqueueStartupEvents(initAt, 450, 900);
         await flushEventQueue();
 
-        await sendMgpoStat();
-        await sendMgpoStat(0);
-        SENT_MGPO_MILESTONES.add(0);
-
         return {
             translations: dto.hlsSource.map(s => {
                 return ({
                     id: s.audioId,
                     name: s.label,
                     isDefault: Boolean(s.default),
-                    streams: streams
+                    streams: Object.entries(s.quality).map(([quality, rawUrls]) => ({
+                        quality,
+                        urls: rawUrls.split(" or ").map(u => u.trim())
+                    }))
                 });
             }),
             skipTimes: (dto.skipTime || "").split(",").map(seg => {
@@ -695,7 +711,6 @@ globalThis.parser = {
                 isDefault: Boolean(t.default),
                 src: (guard && edgeHash) ? `${t.src}?t=${guard}&ac=${edgeHash}` : t.src
             })),
-            headers
         };
     },
 
@@ -829,6 +844,10 @@ function startHeartbeat() {
                     for (const milestone of MGPO_MILESTONES) {
                         if (currentPercent >= milestone && !SENT_MGPO_MILESTONES.has(milestone)) {
                             SENT_MGPO_MILESTONES.add(milestone);
+                            if (milestone === 0) {
+                                sendMgpoStat().catch(() => {
+                                });
+                            }
                             sendMgpoStat(milestone).catch(() => {
                             });
                         }
@@ -952,7 +971,7 @@ async function sendMgpoStat(percent = null) {
         url: sessionContext.iframeUrl,
         lid: sessionContext.lid,
         type: `${sessionContext.statType}gpo`,
-        ab: "false",
+        ab: "true",
         "info[wasm]": "true",
         "info[sw]": "false",
         "info[resolution][screenWidth]": String(SCREEN_PROFILE.screenW),
@@ -985,6 +1004,7 @@ async function sendMgpoStat(percent = null) {
                 "sec-fetch-dest": "empty",
                 "referer": sessionContext.iframeUrl,
                 "accept-language": ACCEPT_LANG,
+                "accept-encoding": "gzip, deflate, br",
                 "priority": "u=1, i",
             },
             form
