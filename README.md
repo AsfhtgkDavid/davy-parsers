@@ -73,20 +73,113 @@ parser.closeSession()
 
 ### Remote Script Updates (`ScriptProvider`)
 
-To update extractors dynamically from a remote source (such as GitHub) and manage caching on the host side, pass a
-custom `ScriptProvider` implementation. If a parse attempt fails, `JsParser` automatically retries once with
-`forceRefresh = true`:
+To update extractors dynamically from a remote source without rebuilding the host application, pass a custom
+`ScriptProvider` implementation. If a parse attempt fails, `JsParser` automatically retries once with
+`forceRefresh = true`.
+
+Pre-built extractor scripts are available directly via **jsDelivr** (targeting `@main` so CDN caches refresh
+automatically after updates):
+
+- **Minified sources:** `https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/{parserId}.min.js`
+- **Raw sources:** `https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/{parserId}.js`
+
+#### Example: In-Memory Cache with OkHttp
 
 ```kotlin
 import dev.daika.davyparsers.Parser
 import dev.daika.davyparsers.ScriptProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
 
-val scriptProvider = ScriptProvider { parserId, forceRefresh ->
-    // Fetch from remote cache/network or fall back to bundled script:
-    ScriptProvider.getBundledScript(parserId)
+class JsDelivrScriptProvider(
+    private val client: OkHttpClient,
+    private val useMinified: Boolean = true,
+) : ScriptProvider {
+
+    private val cache = ConcurrentHashMap<String, String>()
+
+    override suspend fun getScript(parserId: String, forceRefresh: Boolean): String {
+        if (!forceRefresh) {
+            cache[parserId]?.let { return it }
+        }
+
+        val url = if (useMinified) {
+            "https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/$parserId.min.js"
+        } else {
+            "https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/$parserId.js"
+        }
+
+        return fetchScript(url)?.also { cache[parserId] = it }
+            ?: ScriptProvider.getBundledScript(parserId)
+    }
+
+    private suspend fun fetchScript(url: String): String? = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url).build()
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.body?.string() else null
+            }
+        }.getOrNull()
+    }
 }
 
-val parsers = Parser.getAllParsers(client, scriptProvider)
+val parsers = Parser.getAllParsers(client, JsDelivrScriptProvider(client))
+
+```
+
+#### Example: Persistent Disk Cache (Android / JVM)
+
+For production apps, persist downloaded scripts to disk so cold starts do not block on network requests:
+
+```kotlin
+import dev.daika.davyparsers.ScriptProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+
+class DiskCachedScriptProvider(
+    private val client: OkHttpClient,
+    private val cacheDir: File,
+) : ScriptProvider {
+
+    init {
+        cacheDir.mkdirs()
+    }
+
+    override suspend fun getScript(parserId: String, forceRefresh: Boolean): String {
+        val cachedFile = File(cacheDir, "$parserId.min.js")
+
+        if (!forceRefresh && cachedFile.exists()) {
+            return cachedFile.readText()
+        }
+
+        val url = "https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/$parserId.min.js"
+        val downloaded = withContext(Dispatchers.IO) {
+            runCatching {
+                client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                    if (response.isSuccessful) response.body?.string() else null
+                }
+            }.getOrNull()
+        }
+
+        if (downloaded != null) {
+            withContext(Dispatchers.IO) { cachedFile.writeText(downloaded) }
+            return downloaded
+        }
+
+        // Fall back to stale disk cache or bundled JAR resource
+        return if (cachedFile.exists()) {
+            cachedFile.readText()
+        } else {
+            ScriptProvider.getBundledScript(parserId)
+        }
+    }
+}
 
 ```
 
