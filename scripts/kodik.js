@@ -1,8 +1,16 @@
 const USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+let iframeUrl = "";
+
+bridge.setInterceptor((req) => {
+    if (!req.url.includes("kodikplayer.com")) {
+        return {headers: {"User-Agent": USER_AGENT, "Origin": iframeUrl}};
+    }
+});
 
 globalThis.parser = {
     async parse(iframeUrl, referer) {
+        globalThis.iframeUrl = iframeUrl;
         const iframeRes = await bridge.http({
             url: iframeUrl,
             method: "GET",
@@ -57,9 +65,6 @@ globalThis.parser = {
             translations: populatedTranslations,
             skipTimes,
             subtitles: allSubtitles,
-            headers: {
-                "Origin": iframeUrl
-            }
         };
     },
 

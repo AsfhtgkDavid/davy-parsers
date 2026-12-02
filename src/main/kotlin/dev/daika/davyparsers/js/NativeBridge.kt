@@ -23,11 +23,13 @@ import javax.crypto.spec.SecretKeySpec
 internal class NativeBridge(
     baseClient: OkHttpClient,
     private val scope: CoroutineScope,
+    interceptor: (Interceptor.Chain) -> Response,
     networkInterceptor: (Interceptor.Chain) -> Response
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = baseClient.newBuilder()
         .cookieJar(InMemoryCookieJar())
+        .addInterceptor(interceptor)
         .addNetworkInterceptor(networkInterceptor)
         .build()
 

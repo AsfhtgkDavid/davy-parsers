@@ -13,8 +13,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 
 class JsParser(
@@ -48,7 +46,8 @@ class JsParser(
                 )
             }
         }
-        result.networkInterceptor = ::intercept
+        result.interceptor = ::interceptApplication
+        result.networkInterceptor = ::interceptNetwork
         return result
     }
 
@@ -63,7 +62,12 @@ class JsParser(
         val jsDispatcher = Dispatchers.IO.limitedParallelism(1)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val runtime = QuickJs.create(jobDispatcher = jsDispatcher)
-        val nativeBridge = NativeBridge(client, scope, networkInterceptor = ::intercept)
+        val nativeBridge = NativeBridge(
+            baseClient = client,
+            scope = scope,
+            interceptor = ::interceptApplication,
+            networkInterceptor = ::interceptNetwork
+        )
 
         sessionScope = scope
         qjs = runtime
@@ -162,9 +166,18 @@ class JsParser(
         }
     }
 
-    private fun intercept(chain: Interceptor.Chain): Response {
+    private fun interceptApplication(chain: Interceptor.Chain): Response =
+        runJsInterceptor(chain, jsHookName = "_onRequest", allowPreflight = true)
+
+    private fun interceptNetwork(chain: Interceptor.Chain): Response =
+        runJsInterceptor(chain, jsHookName = "_onNetworkRequest", allowPreflight = false)
+
+    private fun runJsInterceptor(
+        chain: Interceptor.Chain,
+        jsHookName: String,
+        allowPreflight: Boolean
+    ): Response {
         val originalRequest = chain.request()
-        println("[$parserId] Intercepting request: ${originalRequest.method} ${originalRequest.url} ${sessionScope != null} ${qjs != null}")
         if (sessionScope == null) return chain.proceed(originalRequest)
         val runtime = qjs ?: return chain.proceed(originalRequest)
 
@@ -183,34 +196,37 @@ class JsParser(
         val modifiedJson = runCatching {
             runBlocking {
                 withTimeoutOrNull(5.seconds) {
-                    runtime.evaluate<String?>("globalThis.bridge?._onNetworkRequest?.($payload)")
+                    runtime.evaluate<String?>("globalThis.bridge?.$jsHookName?.($payload)")
                 }
             }
         }.onFailure { e ->
-            System.err.println("[$parserId] Interceptor JS error: ${e.message}")
+            System.err.println("[$parserId] Interceptor ($jsHookName) JS error: ${e.message}")
         }.getOrNull() ?: return chain.proceed(originalRequest)
 
         val interceptResult = runCatching {
             json.decodeFromString<JsInterceptResult>(modifiedJson)
         }.onFailure { e ->
-            System.err.println("[$parserId] Interceptor JSON decode error: ${e.message}\nRaw: $modifiedJson")
+            System.err.println("[$parserId] Interceptor ($jsHookName) JSON decode error: ${e.message}\nRaw: $modifiedJson")
         }.getOrNull() ?: return chain.proceed(originalRequest)
-        println("[$parserId] Interceptor result: $interceptResult")
 
-        interceptResult.preflight?.let { pre ->
-            val preHeaders = Headers.Builder().apply {
-                pre.headers.forEach { pair ->
-                    if (pair.size >= 2) addUnsafeNonAscii(pair[0], pair[1])
-                }
-            }.build()
+        if (allowPreflight) {
+            interceptResult.preflight?.let { pre ->
+                val preHeaders = Headers.Builder().apply {
+                    pre.headers.forEach { pair ->
+                        if (pair.size >= 2) addUnsafeNonAscii(pair[0], pair[1])
+                    }
+                }.build()
 
-            val preRequest = originalRequest.newBuilder()
-                .url(pre.url ?: originalRequest.url.toString())
-                .method(pre.method, null)
-                .headers(preHeaders)
-                .build()
+                val preRequest = originalRequest.newBuilder()
+                    .url(pre.url ?: originalRequest.url.toString())
+                    .method(pre.method, null)
+                    .headers(preHeaders)
+                    .build()
 
-            chain.proceed(preRequest).close()
+                chain.proceed(preRequest).close()
+            }
+        } else if (interceptResult.preflight != null) {
+            System.err.println("[$parserId] Warning: 'preflight' ignored in networkInterceptor; use setInterceptor() instead.")
         }
 
         val parsedHeaders = Headers.Builder().apply {
@@ -289,6 +305,7 @@ class JsParser(
             globalThis.atob = (b64) => __nativeBase64Decode(b64);
             globalThis.btoa = (str) => __nativeBase64Encode(str);
             
+            let __appInterceptor = null;
             let __networkInterceptor = null;
 
             globalThis.bridge = {
@@ -313,6 +330,18 @@ class JsParser(
                     };
                     __wsListeners.set(id, socket);
                     return socket;
+                },
+                setInterceptor(fn) {
+                    __appInterceptor = fn;
+                },
+                _onRequest(req) {
+                    if (!__appInterceptor) return null;
+                    try {
+                        const result = __appInterceptor(req);
+                        return result ? JSON.stringify(result) : null;
+                    } catch (e) {
+                        return null;
+                    }
                 },
                 setNetworkInterceptor(fn) {
                     __networkInterceptor = fn;
@@ -367,5 +396,5 @@ private data class JsInterceptResult(
 private data class JsPreflightRequest(
     val method: String = "OPTIONS",
     val url: String? = null,
-    val headers: List<List<String>>
+    val headers: List<List<String>> = emptyList()
 )

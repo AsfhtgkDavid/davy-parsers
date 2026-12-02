@@ -47,6 +47,7 @@ let state = {
 };
 
 let optionsHeaders = {
+    "Connection": "keep-alive",
     "Accept": "*/*",
     "Access-Control-Request-Method": "GET",
     "Access-Control-Request-Headers": "accepts-controls,authorizations",
@@ -60,8 +61,10 @@ let optionsHeaders = {
     "Accept-Encoding": "gzip",
 };
 let headers = {
+    "Connection": "keep-alive",
     "Authorizations": "",
     "sec-ch-ua-platform": '"Linux"',
+    "User-Agent": USER_AGENT,
     "sec-ch-ua": '"Not.A/Brand";v="8", "Chromium";v="158"',
     "Accepts-Controls": "",
     "sec-ch-ua-mobile": "?0",
@@ -98,6 +101,16 @@ function moveHeaderAfter(headers, targetName, anchorName) {
     }
 }
 
+bridge.setInterceptor((req) => {
+    if (!req.url.includes("alloha.yani.tv")) {
+        if (req.url.split("/").pop().split("?")[0] === "master.m3u8" && !gotManifest) {
+            gotManifest = true;
+            return indexContent;
+        }
+        return {preflight: {method: "OPTIONS"}};
+    }
+});
+
 bridge.setNetworkInterceptor((req) => {
     if (req.url.includes("/ws/")) {
         const getHeader = (name) =>
@@ -130,27 +143,20 @@ bridge.setNetworkInterceptor((req) => {
 
         return {headers: ordered};
     } else if (!req.url.includes("alloha.yani.tv")) {
-        if (req.url.split("/").pop().split("?")[0] === "master.m3u8" && !gotManifest) {
-            gotManifest = true;
-            return indexContent;
+        if (req.method === "OPTIONS") {
+            const hostIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "host");
+            if (hostIdx >= 0) {
+                const [hostHeader] = req.headers.splice(hostIdx, 1);
+                return {headers: [hostHeader, ...Object.entries(optionsHeaders)]};
+            }
+            return {headers: Object.entries(optionsHeaders)};
         }
-        const host = req.url.split("/")[2];
-        const preflightHeaders = [
-            ["Host", host],
-            ["Connection", "keep-alive"],
-            ...Object.entries(optionsHeaders)
-        ];
-        return {
-            preflight: {
-                method: "OPTIONS",
-                headers: preflightHeaders
-            },
-            headers: [
-                ["Host", host],
-                ["Connection", "keep-alive"],
-                ...Object.entries(headers)
-            ]
-        };
+        const hostIdx = req.headers.findIndex(([k]) => k.toLowerCase() === "host");
+        if (hostIdx >= 0) {
+            const [hostHeader] = req.headers.splice(hostIdx, 1);
+            return {headers: [hostHeader, ...Object.entries(headers)]};
+        }
+        return {headers: Object.entries(headers)};
     }
 
     const clIndex = req.headers.findIndex(([k]) => k.toLowerCase() === "content-length");

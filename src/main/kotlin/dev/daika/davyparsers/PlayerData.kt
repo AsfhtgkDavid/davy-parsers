@@ -44,5 +44,7 @@ data class PlayerData(
     val skipTimes: List<TimeInterval> = emptyList(),
     val subtitles: List<SubtitleTrack> = emptyList(),
     /** VAR ONLY FOR INTERNAL CHANGING. This is a function that should be used to set needed headers. */
+    var interceptor: (Interceptor.Chain) -> Response = { chain -> chain.proceed(chain.request()) },
+    /** VAR ONLY FOR INTERNAL CHANGING. This is a function that should be used to set needed headers. */
     var networkInterceptor: (Interceptor.Chain) -> Response = { chain -> chain.proceed(chain.request()) }
 )
