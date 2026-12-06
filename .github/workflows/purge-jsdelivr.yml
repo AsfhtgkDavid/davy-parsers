@@ -36,9 +36,17 @@ jobs:
 
           while IFS= read -r file; do
             [ -z "$file" ] && continue
-            url="https://purge.jsdelivr.net/gh/${REPO}@${BRANCH}/${file}"
-            echo "Purging: $url"
-            curl -fsS "$url"
-            echo ""
+
+            urls=("https://purge.jsdelivr.net/gh/${REPO}@${BRANCH}/${file}")
+
+            if [[ "$file" == *.js && "$file" != *.min.js ]]; then
+              urls+=("https://purge.jsdelivr.net/gh/${REPO}@${BRANCH}/${file%.js}.min.js")
+            fi
+
+            for url in "${urls[@]}"; do
+              echo "Purging: $url"
+              curl -fsS "$url"
+              echo ""
+            done
           done <<< "$FILES"
           
