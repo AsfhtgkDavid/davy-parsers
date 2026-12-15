@@ -1,7 +1,6 @@
 package dev.daika.davyparsers.js
 
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import dev.daika.davyparsers.InMemoryCookieJar
 import dev.daika.davyparsers.await
@@ -13,20 +12,20 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
 
 internal class NativeBridge(
     baseClient: OkHttpClient,
     private val scope: CoroutineScope,
     interceptor: (Interceptor.Chain) -> Response,
-    networkInterceptor: (Interceptor.Chain) -> Response
+    networkInterceptor: (Interceptor.Chain) -> Response,
+    json: Json
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json(from = json) { ignoreUnknownKeys = true }
     private val httpClient = baseClient.newBuilder()
         .cookieJar(InMemoryCookieJar())
         .addInterceptor(interceptor)
@@ -36,6 +35,7 @@ internal class NativeBridge(
     private val wsClient = httpClient.newBuilder()
         .build()
 
+    private val base64 = Base64.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
     private val sockets = ConcurrentHashMap<Int, WebSocket>()
     private val timers = ConcurrentHashMap<Int, Job>()
     private var nextId = 1
@@ -78,9 +78,9 @@ internal class NativeBridge(
                             val encoding = respHeaders.entries
                                 .firstOrNull { it.key.equals("content-encoding", true) }?.value ?: ""
                             if (encoding.equals("gzip", true)) {
-                                GZIPInputStream(response.body.bytes().inputStream())
-                                    .readAllBytes()
-                                    .toString(Charsets.UTF_8)
+                                GZIPInputStream(response.body.byteStream())
+                                    .bufferedReader(Charsets.UTF_8)
+                                    .use { it.readText() }
                             } else {
                                 response.body.string()
                             }
@@ -175,11 +175,11 @@ internal class NativeBridge(
         }
 
         qjs.function("__nativeBase64Encode") { args ->
-            Base64.getEncoder().encodeToString((args[0] as String).toByteArray(Charsets.UTF_8))
+            base64.encode((args[0] as String).toByteArray(Charsets.UTF_8))
         }
 
         qjs.function("__nativeBase64Decode") { args ->
-            String(Base64.getDecoder().decode(args[0] as String), Charsets.UTF_8)
+            String(base64.decode(args[0] as String), Charsets.UTF_8)
         }
 
         qjs.function("__nativeHash") { args ->

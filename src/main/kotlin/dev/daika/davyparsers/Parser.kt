@@ -1,5 +1,6 @@
 package dev.daika.davyparsers
 
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 
 /** Defines a parser that extracts player data from an iframe URL. */
@@ -33,6 +34,7 @@ interface Parser {
     companion object {
         /** Returns a list of all available parsers.
          *  @param client The OkHttpClient to use for network requests.
+         *  @param json The Json instance to use for serialization.
          *  @return A list of all available parsers.
          */
         @Deprecated(
@@ -42,17 +44,20 @@ interface Parser {
                 "dev.daika.davyparsers.ScriptProvider"
             )
         )
-        fun getAllParsers(client: OkHttpClient): List<Parser> = getAllParsers(client, ScriptProvider.BundledOnly)
+        fun getAllParsers(client: OkHttpClient, json: Json = Json): List<Parser> =
+            getAllParsers(client, ScriptProvider.BundledOnly, json)
 
         /** Returns a list of all available parsers with a custom script provider.
          *  @param client The OkHttpClient to use for network requests.
          *  @param scriptProvider The ScriptProvider to use for fetching parser scripts.
+         *  @param json The Json instance to use for serialization.
          *  @return A list of all available parsers.
          */
-        fun getAllParsers(client: OkHttpClient, scriptProvider: ScriptProvider): List<Parser> = listOf(
-            JsParser("kodik", { url -> url.contains("kodik") }, client, scriptProvider),
-            JsParser("alloha", { url -> url.contains("alloha") }, client, scriptProvider),
-        )
+        fun getAllParsers(client: OkHttpClient, scriptProvider: ScriptProvider, json: Json = Json): List<Parser> =
+            listOf(
+                JsParser("kodik", { url -> url.contains("kodik") }, client, scriptProvider, json),
+                JsParser("alloha", { url -> url.contains("alloha") }, client, scriptProvider, json),
+            )
 
         /** Returns the first parser that can handle the given iframe URL.
          *  @param iframeUrl The URL of the iframe to parse.

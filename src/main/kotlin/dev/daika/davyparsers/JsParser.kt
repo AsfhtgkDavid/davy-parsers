@@ -19,10 +19,11 @@ class JsParser(
     private val parserId: String,
     private val urlPredicate: (String) -> Boolean,
     private val client: OkHttpClient,
-    private val scriptProvider: ScriptProvider
+    private val scriptProvider: ScriptProvider,
+    json: Json
 ) : Parser {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json(from = json) { ignoreUnknownKeys = true }
     private var sessionScope: CoroutineScope? = null
     private var qjs: QuickJs? = null
     private var bridge: NativeBridge? = null
@@ -66,7 +67,8 @@ class JsParser(
             baseClient = client,
             scope = scope,
             interceptor = ::interceptApplication,
-            networkInterceptor = ::interceptNetwork
+            networkInterceptor = ::interceptNetwork,
+            json = json
         )
 
         sessionScope = scope
