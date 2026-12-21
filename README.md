@@ -1,25 +1,45 @@
+<div align="center">
+
 # DAVY Parsers
 
-**DAVY Parsers** is a Kotlin/JVM library for extracting player data from supported iframe sources. It runs lightweight JavaScript extractors inside an embedded **QuickJS** runtime bridged to `OkHttpClient`, returning audio translations, stream URLs, subtitles, skip intervals, and required playback headers.
+**Lightweight Kotlin/JVM library for extracting video streams, subtitles, and skip intervals from iframe sources.**
 
-Built-in extractors currently support **Kodik** and **Alloha**, with remote script hot-reloading so parser updates can be delivered without rebuilding the host application.
+[![Maven Central](https://img.shields.io/maven-central/v/dev.daika/davy-parsers?color=blue&label=Maven%20Central)](https://mvnrepository.com/artifact/dev.daika/davy-parsers)
+[![Java](https://img.shields.io/badge/Java-21+-ED8B00?logo=openjdk&logoColor=white)](https://openjdk.org/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-JVM-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
+
+</div>
+
+---
+
+**DAVY Parsers** executes lightweight JavaScript extractors inside an embedded **QuickJS** runtime bridged to
+`OkHttpClient`. It returns structured `PlayerData` containing audio translations, stream URLs, subtitles, skip
+intervals, and dynamic playback headers — with built-in support for remote script hot-reloading so extractor fixes can
+be shipped without rebuilding your app.
+
+## Features
+
+- **Embedded QuickJS Runtime** — isolated, low-overhead JavaScript execution on the JVM.
+- **OkHttp Integration** — seamless HTTP/WebSocket bridging and automatic header/token injection for CDN playback.
+- **Hot-Reloadable Scripts** — fetch updated extractors dynamically (e.g., via jsDelivr) with automatic fallback to
+  bundled resources.
+- **Zero-Rebuild Fixes** — `JsParser` automatically retries with `forceRefresh = true` when a parse attempt fails.
+
+## Supported Extractors
+
+| Source     | Script                                   |   Status    |
+|:-----------|:-----------------------------------------|:-----------:|
+| **Kodik**  | [`scripts/kodik.js`](scripts/kodik.js)   | ✅ Built-in |
+| **Alloha** | [`scripts/alloha.js`](scripts/alloha.js) | ✅ Built-in |
+| **Aksor**  | [`scripts/aksor.js`](scripts/aksor.js)   | ✅ Built-in |
 
 ## Installation
 
-The project targets **Java 21**.
+> [!NOTE]
+> This library targets **Java 21**.
 
-Add the dependency to your `pom.xml`:
-
-```xml
-<dependency>
-    <groupId>dev.daika</groupId>
-    <artifactId>davy-parsers</artifactId>
-    <version>1.5.1</version>
-</dependency>
-
-```
-
-Or with Gradle Kotlin DSL:
+**Gradle (Kotlin DSL):**
 
 ```kotlin
 dependencies {
@@ -28,7 +48,7 @@ dependencies {
 
 ```
 
-Or with Gradle Groovy DSL:
+**Gradle (Groovy DSL):**
 
 ```groovy
 dependencies {
@@ -37,11 +57,24 @@ dependencies {
 
 ```
 
+**Maven:**
+
+```xml
+
+<dependency>
+    <groupId>dev.daika</groupId>
+    <artifactId>davy-parsers</artifactId>
+    <version>1.5.1</version>
+</dependency>
+
+```
+
 ## Usage
 
 ### Basic Usage (Bundled Scripts)
 
-By default, `Parser.getAllParsers(client)` uses the fallback extractors bundled inside the JAR resources (`ScriptProvider.BundledOnly`):
+By default, `Parser.getAllParsers(client)` loads fallback extractors bundled inside the JAR
+(`ScriptProvider.BundledOnly`). Since `parse()` is a `suspend` function, call it from a coroutine:
 
 ```kotlin
 import dev.daika.davyparsers.Parser
@@ -65,13 +98,12 @@ parser.closeSession()
 
 ```
 
-`parse()` is a suspending function, so call it from a coroutine.
-
 ### Attaching Playback Interceptors (`OkHttpClient`)
 
-CDNs often require specific `Referer`, `Origin`, `User-Agent`, or dynamic session headers (including token rotation during playback) when fetching `.m3u8` manifests and `.ts` segments. `PlayerData` exposes `interceptor` and `networkInterceptor` functions that attach and update those headers automatically.
-
-Because both properties match OkHttp's `Interceptor` SAM signature (`(Interceptor.Chain) -> Response`), you can register them directly on a media player `OkHttpClient` (for example, with Media3 / ExoPlayer's `OkHttpDataSource.Factory`):
+CDNs often require specific `Referer`, `Origin`, `User-Agent`, or rotating session headers when fetching `.m3u8`
+manifests and `.ts` segments. `PlayerData` exposes `interceptor` and `networkInterceptor` lambdas matching OkHttp's
+`Interceptor` SAM signature (`(Interceptor.Chain) -> Response`), ready to plug into Media3 / ExoPlayer
+(`OkHttpDataSource.Factory`):
 
 ```kotlin
 val playbackClient = client.newBuilder()
@@ -81,13 +113,18 @@ val playbackClient = client.newBuilder()
 
 ```
 
-> **Note:** Attach both `interceptor` and `networkInterceptor`—some extractors inject initial request headers at the application layer while rewriting or signing redirect/segment headers at the network layer.
+> [!IMPORTANT]
+> Attach **both** `interceptor` and `networkInterceptor` — some extractors inject initial request headers at the
+application layer while rewriting or signing redirect/segment headers at the network layer.
 
 ### Remote Script Updates (`ScriptProvider`)
 
-To update extractors dynamically from a remote source without rebuilding the host application, pass a custom `ScriptProvider` implementation. If a parse attempt fails, `JsParser` automatically retries once with `forceRefresh = true`.
+To update extractors dynamically from a remote source without rebuilding the host application, pass a custom
+`ScriptProvider` implementation. If a parse attempt fails, `JsParser` automatically retries once with
+`forceRefresh = true`.
 
-Pre-built extractor scripts are available directly via **jsDelivr** (targeting `@main` so CDN caches refresh automatically after updates):
+Pre-built extractor scripts are available directly via **jsDelivr** (targeting `@main` so CDN caches refresh
+automatically after updates):
 
 * **Minified sources:** `https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/{parserId}.min.js`
 * **Raw sources:** `https://cdn.jsdelivr.net/gh/AsfhtgkDavid/davy-parsers@main/scripts/{parserId}.js`
@@ -194,7 +231,9 @@ class DiskCachedScriptProvider(
 
 ## Extractor Scripts
 
-Extractor scripts live in [`scripts/`](scripts/) (`alloha.js`, `kodik.js`) and are packaged into the library resources at build time. Each script registers `globalThis.parser` (`parse`, `onEvent`, `closeSession`) and communicates with the host via `globalThis.bridge` (`http`, `wsOpen`, emitHeaders`, hashing, and Base64 helpers).
+Extractor scripts live in [`scripts/`](scripts/) and are packaged into the library resources at build time. Each script
+registers `globalThis.parser` (`parse`, `onEvent`, `closeSession`) and communicates with the host via
+`globalThis.bridge` (`http`, `wsOpen`, `emitHeaders`, hashing, and Base64 helpers).
 
 ## Contributing
 
