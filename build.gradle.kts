@@ -1,11 +1,11 @@
 plugins {
     kotlin("jvm") version "2.4.0"
     id("com.vanniktech.maven.publish") version "0.37.0"
-    kotlin("plugin.serialization") version "2.3.20"
+    kotlin("plugin.serialization") version "2.4.0"
 }
 
 group = "dev.daika"
-version = "1.5.1"
+version = "1.6.0"
 
 repositories {
     mavenCentral()
@@ -17,7 +17,7 @@ mavenPublishing {
 
     pom {
         name.set("DAVY Parsers")
-        description.set("A library for parsing player data from various sources.")
+        description.set("Kotlin/JVM library for extracting video streams, subtitles, and skip intervals from iframe players using an embedded QuickJS runtime.")
         url.set("https://github.com/AsfhtgkDavid/davy-parsers")
 
         licenses {
