@@ -58,6 +58,7 @@ interface Parser {
                 JsParser("kodik", { url -> url.contains("kodikplayer.com") }, client, scriptProvider, json),
                 JsParser("alloha", { url -> url.contains("alloha.yani.tv") }, client, scriptProvider, json),
                 JsParser("aksor", { url -> url.contains("player.aksor.tv") }, client, scriptProvider, json),
+                JsParser("yummy", { url -> url.contains("yummyplayer.me") }, client, scriptProvider, json),
             )
 
         /** Returns the first parser that can handle the given iframe URL.

@@ -190,6 +190,17 @@ internal class NativeBridge(
                 .joinToString("") { "%02x".format(it) }
         }
 
+        qjs.function("__nativeHashHex") { args ->
+            val algo = args[0] as String
+            val hex = args[1] as String
+            val bytes = ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            MessageDigest.getInstance(algo)
+                .digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }
+
         qjs.function("__nativeHmacSha256") { args ->
             val key = (args[0] as String).toByteArray(Charsets.UTF_8)
             val data = (args[1] as String).toByteArray(Charsets.UTF_8)

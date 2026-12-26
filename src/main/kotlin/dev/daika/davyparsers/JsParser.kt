@@ -13,6 +13,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
 class JsParser(
@@ -252,13 +255,41 @@ class JsParser(
                 .build()
         }
 
-        val finalRequest = if (interceptResult.headers != null) {
-            originalRequest.newBuilder().headers(parsedHeaders).build()
-        } else {
-            originalRequest
+        val finalRequest = originalRequest.newBuilder().apply {
+            interceptResult.url?.let { url(it) }
+            if (interceptResult.headers != null) headers(parsedHeaders)
+        }.build()
+
+        val response = chain.proceed(finalRequest)
+        val transform = interceptResult.transform ?: return response
+        if (!response.isSuccessful) return response
+
+        var bytes = response.body.bytes()
+        if (transform.stripBmp && bytes.size > 54 && bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()) {
+            bytes = bytes.copyOfRange(54, bytes.size)
+        }
+        transform.aesCtrKeyHex?.let { keyHex ->
+            if (bytes.size > 16) {
+                val keyBytes = ByteArray(keyHex.length / 2) { i ->
+                    keyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                }
+                val iv = bytes.copyOfRange(0, 16)
+                val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                    init(
+                        Cipher.DECRYPT_MODE,
+                        SecretKeySpec(keyBytes, "AES"),
+                        IvParameterSpec(iv)
+                    )
+                }
+                bytes = cipher.doFinal(bytes, 16, bytes.size - 16)
+            }
         }
 
-        return chain.proceed(finalRequest)
+        val mediaType = response.body.contentType()
+        return response.newBuilder()
+            .removeHeader("Content-Length")
+            .body(bytes.toResponseBody(mediaType))
+            .build()
     }
 
     companion object {
@@ -358,6 +389,7 @@ class JsParser(
                     }
                 },
                 sha256: (s) => __nativeHash("SHA-256", s),
+                sha256Hex: (hex) => __nativeHashHex("SHA-256", hex),
                 md5: (s) => __nativeHash("MD5", s),
                 hmacSha256: (key, data) => __nativeHmacSha256(key, data),
                 randomHex: (bytes) => __nativeRandomHex(bytes)
@@ -388,10 +420,18 @@ private data class JsNetworkRequest(
 
 @Serializable
 private data class JsInterceptResult(
+    val url: String? = null,
     val headers: List<List<String>>? = null,
     val status: Int? = null,
     val body: String? = null,
-    val preflight: JsPreflightRequest? = null
+    val preflight: JsPreflightRequest? = null,
+    val transform: JsResponseTransform? = null
+)
+
+@Serializable
+private data class JsResponseTransform(
+    val stripBmp: Boolean = false,
+    val aesCtrKeyHex: String? = null
 )
 
 @Serializable
