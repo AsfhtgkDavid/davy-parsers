@@ -51,10 +51,40 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
+val minifyScripts by tasks.registering {
+    val inputDir = layout.projectDirectory.dir("scripts")
+    val outputDir = layout.buildDirectory.dir("generated/minified-scripts")
+
+    inputs.dir(inputDir)
+    outputs.dir(outputDir)
+
+    doLast {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+
+        inputDir.asFileTree.matching { include("**/*.js") }.forEach { file ->
+            val relPath = file.relativeTo(inputDir.asFile)
+            val targetFile = out.resolve(relPath)
+            targetFile.parentFile.mkdirs()
+
+            val process = ProcessBuilder(
+                "npx", "--yes", "terser",
+                file.absolutePath,
+                "--compress",
+                "--mangle",
+                "-o", targetFile.absolutePath
+            ).inheritIO().start()
+
+            check(process.waitFor() == 0) { "Terser failed for ${file.name}" }
+        }
+    }
+}
+
 sourceSets {
     main {
         resources {
-            srcDir("scripts")
+            srcDir(minifyScripts)
         }
     }
 }

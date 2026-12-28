@@ -33,6 +33,7 @@ be shipped without rebuilding your app.
 | **Kodik**  | [`scripts/kodik.js`](scripts/kodik.js)   | ✅ Built-in |
 | **Alloha** | [`scripts/alloha.js`](scripts/alloha.js) | ✅ Built-in |
 | **Aksor**  | [`scripts/aksor.js`](scripts/aksor.js)   | ✅ Built-in |
+| **Yummy**  | [`scripts/yummy.js`](scripts/yummy.js)   | ✅ Built-in |
 
 ## Installation
 
@@ -43,7 +44,7 @@ be shipped without rebuilding your app.
 
 ```kotlin
 dependencies {
-    implementation("dev.daika:davy-parsers:1.5.1")
+    implementation("dev.daika:davy-parsers:1.7.0")
 }
 
 ```
@@ -52,7 +53,7 @@ dependencies {
 
 ```groovy
 dependencies {
-    implementation 'dev.daika:davy-parsers:1.5.1'
+    implementation 'dev.daika:davy-parsers:1.7.0'
 }
 
 ```
@@ -64,7 +65,7 @@ dependencies {
 <dependency>
     <groupId>dev.daika</groupId>
     <artifactId>davy-parsers</artifactId>
-    <version>1.5.1</version>
+    <version>1.7.0</version>
 </dependency>
 
 ```

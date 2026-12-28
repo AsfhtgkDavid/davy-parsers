@@ -54,14 +54,12 @@ function deriveAesKeyHex(kB64) {
     }
     const salt = raw.slice(0, 16);
     const encKey = raw.slice(16, 32);
-    // "yp-k1" in hex = 79702d6b31
     const maskHex = bridge.sha256Hex(bytesToHex(salt) + "79702d6b31").slice(0, 32);
     const mask = hexToBytes(maskHex);
     return bytesToHex(encKey.map((b, i) => b ^ mask[i]));
 }
 
 bridge.setInterceptor((req) => {
-    // 1. Отдаём отфильтрованный manifest.mpd с нужным качеством и озвучкой
     if (cachedMpd && req.url.includes("/manifest.mpd")) {
         let body = cachedMpd;
 
@@ -112,7 +110,7 @@ bridge.setInterceptor((req) => {
         fixedUrl = fixedUrl.slice(0, -4) + ".bmp";
     }
 
-    const result = { url: fixedUrl, headers };
+    const result = {url: fixedUrl, headers};
     if (isEncrypted && activeAesKeyHex) {
         result.transform = {
             stripBmp: !isDirect,
@@ -206,7 +204,7 @@ function mapToPlayerData(info, mirrorUrls, subtitles, audioParam, subsParam) {
         });
     }
 
-    return { translations, skipTimes, subtitles };
+    return {translations, skipTimes, subtitles};
 }
 
 globalThis.parser = {
@@ -284,7 +282,8 @@ globalThis.parser = {
         return mapToPlayerData(info, mirrorUrls, subtitles, audioParam, subsParam);
     },
 
-    onEvent() {},
+    onEvent() {
+    },
 
     closeSession() {
         activeAesKeyHex = null;
